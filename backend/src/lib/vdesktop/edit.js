@@ -3,6 +3,8 @@
 //         a page loading, stays)
 //   sync  (Action Sync): the speech is the clock and is NEVER touched. Each action is put where its words are spoken by editing the picture only:
 //         it holds (freezes) when there is too little of it, and is cut when there is too much (waiting time first, then a jump over the middle)
+// In both, something appearing on a slide, an app or file being opened (the pointer going there, the click, the window) and a window gliding to its place are `whole`: shown
+// from start to end at its own speed. If the next words come sooner, the next action is late.
 // The planning is pure (no files), so it can be checked on its own.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +18,9 @@ const INTRO = 1.0;     // most of the opening screen kept before the first actio
 const KEEP_TAIL = 0.6; // the end of what follows an action (its result on screen) is what is cut last
 const END_PAD = 0.9;
 const SHOW = 0.6;      // where the picture has to jump, this much is still seen of the action just done
+const MAX_SPEED = 2;   // a stretch too long for its words plays this much faster at most, before anything is jumped over
 const GAP = 1.0;       // words closer together than this push their actions apart: an action needs this long to be seen at all
+const LATE = 0.3;      // after a slide that took longer than its words, what leads up to the next action gets at most this
 const BEAT = 0.4;      // short pause before an action that has no words
 const sum = (ranges) => ranges.reduce((n, [s, e]) => n + (e - s), 0);
 
@@ -26,8 +30,28 @@ export async function freezes(file) {
   const out = []; for (const m of stderr.matchAll(/freeze_(start|end): (\d+(?:\.\d+)?)/g)) { if (m[1] === 'start') out.push([Number(m[2]), Infinity]); else if (out.length) out[out.length - 1][1] = Number(m[2]); }
   return out;
 }
+const LONG_OPEN = 6;   // an opening longer than this is mostly waiting (a program loading): that may be cut
+const opens = (a) => ['app', 'file', 'place'].includes(a.kind) || /^(open|create|place)\s/i.test(a.text || '');
+const onSlide = (a) => !!(a.whole || a.shows);
+const isWhole = (a) => onSlide(a) || (opens(a) && a.end - a.at <= LONG_OPEN);
+// a few things at once, in their order
+async function pool(items, n, work) { const todo = [...items.entries()]; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { for (let x; (x = todo.shift()); ) await work(x[1], x[0]); })); }
+// something appearing on a slide is over when the picture stops moving, not when the recorder went on: its `end` is moved back to there (never
+// later). freezes() cannot tell: a small thing moving on a large slide is a still screen to it.
+// The same for something being opened: its `end` is when it is there, without the wait for the screen to be quiet (a blinking cursor is not movement).
+export async function settleActions(file, actions) {
+  const w = 480; const h = 270; const size = w * h; const fps = SCREEN.fps;
+  await pool(actions.filter((a) => (onSlide(a) || opens(a)) && a.end - a.at > 0.3 && a.end - a.at < 15), 4, async (a) => {
+    const { stdout: b } = await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', a.at.toFixed(3), '-t', (a.end - a.at).toFixed(3), '-i', file, '-an', '-vf', `scale=${w}:${h},fps=${fps}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+    let i = Math.floor(b.length / size) - 1; if (i < 1) return;
+    const few = onSlide(a) ? 4 : 60; const moved = (k) => { let n = 0; for (let p = (k - 1) * size, q = k * size, end = q + size; q < end; p++, q++) if (Math.abs(b[p] - b[q]) > 14 && ++n > few) return true; return false; };
+    while (i > 0 && !moved(i)) i--;
+    if (i > 0) a.end = Math.min(a.end, a.at + i / fps + 0.1); // nothing seen moving: left as it was
+  });
+  return actions;
+}
 // [s, e] without the middle of its still spans, at most `cap` seconds (the start and the final moment are kept)
-export function compress(s, e, still, cap) {
+export function compress(s, e, still, cap, head) { // head = where it is too long: keep this much of the start and the rest from the end
   const out = []; let from = s;
   for (const [fs0, fe0] of still) {
     const a = Math.max(fs0, from); const b = Math.min(fe0, e);
@@ -37,85 +61,109 @@ export function compress(s, e, still, cap) {
   }
   if (e > from) out.push([from, e]);
   if (sum(out) <= cap) return out;
-  const head = []; let left = cap - 0.5;
-  for (const [a, b] of out) { if (left <= 0) break; head.push([a, Math.min(b, a + left)]); left -= b - a; }
-  const last = out[out.length - 1]; head.push([Math.max(last[0], last[1] - 0.5), last[1]]);
-  return head;
+  if (head != null) return merge([...takeFront(out, head), ...dropFront(out, sum(out) - (cap - head))]);
+  const first = []; let left = cap - 0.5;
+  for (const [a, b] of out) { if (left <= 0) break; first.push([a, Math.min(b, a + left)]); left -= b - a; }
+  const last = out[out.length - 1]; first.push([Math.max(last[0], last[1] - 0.5), last[1]]);
+  return first;
 }
 const merge = (ranges) => ranges.filter(([s, e]) => e - s > 0.001).reduce((out, [s, e]) => { const p = out[out.length - 1]; if (p && s <= p[1] + 0.001) p[1] = Math.max(p[1], e); else out.push([s, e]); return out; }, []);
 // -> the opening screen, then one segment per kept action: { id, head: ranges (of the raw take) with the action in them, tail: ranges of waiting after
 // it, lead: seconds from the segment's start to the action itself, raw: when that is in the take }
-export function segments(actions, still, duration, skip = []) {
+export function segments(actions, still, duration, skip = [], { tail = MAX_TAIL, head } = {}) { // tail = most kept after an action
   const from = []; actions.forEach((a, i) => from.push(Math.min(duration, Math.max(a.start - PRE, i ? from[i - 1] : 0))));
   const out = [{ id: null, head: [], tail: merge(compress(0, from[0] ?? duration, still, INTRO)), lead: 0 }];
   actions.forEach((a, i) => {
     if (skip.includes(a.id)) return; // a mistake: its whole stretch is left out
-    const to = i + 1 < actions.length ? from[i + 1] : duration; const fixed = Math.min(to, a.end + POST);
-    out.push({ id: a.id, head: merge([[from[i], fixed]]), tail: merge(compress(fixed, to, still, MAX_TAIL)), lead: Math.max(0, a.at - from[i]), raw: a.at });
+    const to = i + 1 < actions.length ? from[i + 1] : duration; const fixed = Math.min(to, a.end + (isWhole(a) ? 0.1 : POST));
+    out.push({ id: a.id, ...(isWhole(a) ? { whole: true } : {}), head: merge([[from[i], fixed]]), tail: merge(compress(fixed, to, still, tail, head)), lead: Math.max(0, a.at - from[i]), raw: a.at });
   });
   return out;
 }
 // the ranges without their first `n` seconds / only their first `n` seconds
 export const dropFront = (ranges, n) => ranges.flatMap(([s, e]) => { const cut = Math.min(n, e - s); n -= cut; return e - s - cut > 0.001 ? [[s + cut, e]] : []; });
 const takeFront = (ranges, n) => ranges.flatMap(([s, e]) => { const keep = Math.min(n, e - s); n -= keep; return keep > 0.001 ? [[s, s + keep]] : []; });
-const length = (groups) => groups.reduce((n, g) => n + sum(g.ranges), 0);
+const length = (groups) => groups.reduce((n, g) => n + sum(g.ranges) / (g.speed || 1), 0);
 
 // ---- sync (cues from actions.js; none = the plain cut recording)
 // When each action happens: at its words. Only words closer together than GAP push their actions apart, as little as possible, some earlier and
 // some later (least squares with a minimum distance = pool adjacent violators).
-export function spread(times, gap = GAP) {
-  const blocks = [];
+export function spread(times, gaps = []) { // gaps[i] = the least time between i and i + 1 (GAP when not given)
+  const blocks = []; const after = [0]; times.forEach((_, i) => after.push(after[i] + (gaps[i] ?? GAP)));
   times.forEach((time, i) => {
-    let block = { total: time - i * gap, n: 1 };
+    let block = { total: time - after[i], n: 1 };
     while (blocks.length && blocks[blocks.length - 1].total / blocks[blocks.length - 1].n >= block.total / block.n) { const b = blocks.pop(); block = { total: b.total + block.total, n: b.n + block.n }; }
     blocks.push(block);
   });
-  let i = 0; return blocks.flatMap((b) => Array.from({ length: b.n }, () => Math.max(0, b.total / b.n) + gap * i++));
+  let i = 0; return blocks.flatMap((b) => Array.from({ length: b.n }, () => Math.max(0, b.total / b.n) + after[i++]));
 }
-// a stretch of picture in at most `room` seconds: waiting goes first (from its start, so what it led to stays), then the middle is jumped over
+// a stretch of picture in at most `room` seconds: waiting goes first (from its start, so what it led to stays), then it plays faster (a jump
+// would make a moving pointer or page teleport), and only what is still far too long has its middle jumped over
 function fit(groups, room) {
   let over = length(groups) - room;
-  const out = groups.map((g) => { const cut = g.idle ? Math.max(0, Math.min(over, sum(g.ranges) - KEEP_TAIL)) : 0; over -= cut; return { ...g, ranges: dropFront(g.ranges, cut) }; });
+  const out = groups.map((g, i) => { const keep = groups[i - 1]?.whole ? 0 : KEEP_TAIL; const cut = g.idle ? Math.max(0, Math.min(over, sum(g.ranges) - keep)) : 0; over -= cut; return { ...g, ranges: dropFront(g.ranges, cut) }; }); // after a slide only the finished slide is left to see
   if (over <= 0.001) return out;
+  if (out.some((g) => g.whole)) { // only what is around it can give way
+    const rest = out.filter((g) => !g.whole); const need = length(rest); if (need <= 0.001) return out;
+    const left = Math.max(room - (length(out) - need), Math.min(need, LATE)); const faster = need / left;
+    if (faster <= MAX_SPEED) return out.map((g) => (g.whole ? g : { ...g, speed: (g.speed || 1) * faster }));
+    return out.map((g) => { if (g.whole) return g; const all = sum(g.ranges); const half = all / faster / 2; return { ...g, speed: 1, ranges: [...takeFront(g.ranges, half), ...dropFront(g.ranges, all - half)] }; });
+  }
+  const speed = length(out) / room;
+  if (speed <= MAX_SPEED) return out.map((g) => ({ ...g, speed: (g.speed || 1) * speed }));
   const all = out.flatMap((g) => g.ranges); const first = Math.min(SHOW, room / 2);
   return [{ ranges: [...takeFront(all, first), ...dropFront(all, sum(all) - (room - first))] }];
 }
 
-// cues = Map(action id -> second of the speech). -> { atoms: [{s,e,hold}] of the take, at: Map(action id -> seconds in the video), total }
-export function planSync({ segs, cues = new Map(), audioDur = 0 }) {
+// how long an atom lasts in the video, without its hold
+export const played = (a) => (a.e - a.s) / (a.speed || 1);
+
+// cues = Map(action id -> second of the speech). -> { atoms: [{s,e,hold,speed?}] of the take, at: Map(action id -> seconds in the video), total }
+export function planSync({ segs, cues = new Map(), ends = new Map(), audioDur = 0 }) { // ends = Map(action id -> when its movement is to be over)
   let last = -1; // two actions on the same word: the second just follows
   const tied = segs.filter((s) => { const cue = cues.get(s.id); if (cue == null || cue <= last) return false; last = cue; return true; });
-  const fixed = new Map(spread(tied.map((s) => cues.get(s.id))).map((time, i) => [tied[i].id, time]));
+  // a slide takes as long as it moves: what is said right after it needs that much distance, shared between coming early and coming late
+  const gaps = tied.slice(0, -1).map((s, i) => { const between = segs.slice(segs.indexOf(s), segs.indexOf(tied[i + 1])); return Math.max(GAP, between.reduce((n, x) => n + (x.whole ? sum(x.head) - (x === s ? x.lead : 0) : 0), 0) + (between.some((x) => x.whole) ? Math.min(LATE, tied[i + 1].lead) : 0)); });
+  const fixed = new Map(spread(tied.map((s) => cues.get(s.id)), gaps).map((time, i) => [tied[i].id, time]));
 
+  const placed = new Map(); // action id -> when it is in the video: at its words, or after a slide that had to finish first
   const atoms = []; let t = 0; let span = []; // span = the picture not yet placed: [{ ranges, idle, beat, pointer }]
-  const add = (ranges) => { for (const [s, e] of ranges) { const p = atoms[atoms.length - 1]; if (p && !p.hold && Math.abs(s - p.e) < 0.001) p.e = e; else atoms.push({ s, e, hold: 0 }); t += e - s; } };
+  const add = (ranges, speed = 1) => { for (const [s, e] of ranges) { const p = atoms[atoms.length - 1]; if (p && !p.hold && (p.speed || 1) === speed && Math.abs(s - p.e) < 0.001) p.e = e; else atoms.push({ s, e, hold: 0, ...(speed !== 1 ? { speed } : {}) }); t += (e - s) / speed; } };
   const hold = (d, first) => { // freeze the last frame (with nothing before it: the first frame of what comes, at `first`)
     if (d <= 0.001) return;
     if (!atoms.length) { const one = Math.min(d, 1 / SCREEN.fps); add([[first, first + one]]); d -= one; }
     atoms[atoms.length - 1].hold += d; t += d;
   };
   // the span goes into the video, `room` seconds long. `pointer` is the pointer on its way to the next tied action: any waiting is just before it
-  const place = (room, pointer = []) => {
-    const groups = fit([...span, ...pointer], room); span = [];
+  const place = (time, pointer = []) => {
+    const all = [...span, ...pointer]; const room = time < 0 ? Math.min(length(all), LATE) : time; // < 0: already late
+    const groups = fit(all, room); span = [];
     let spare = room - length(groups);
     for (const g of groups) {
       if (g.beat && g.ranges.length) { const beat = Math.max(0, Math.min(BEAT, spare)); hold(beat, g.ranges[0][0]); spare -= beat; }
       if (g.pointer && g.ranges.length) { hold(spare, g.ranges[0][0]); spare = 0; }
-      add(g.ranges);
+      add(g.ranges, g.speed);
     }
     hold(spare, 0);
   };
-  for (const seg of segs) {
+  // actions before the first words that no words name (a cookie banner clicked away): when the speech leaves no time to show them, cutting into
+  // them would make the pointer jump, so the video starts after them, on the screen as they left it
+  const first = segs.findIndex((s) => fixed.has(s.id)); let skip = 0;
+  if (first > 1 && segs.slice(1, first).reduce((n, s) => n + sum(s.head), segs[first].lead) > fixed.get(segs[first].id)) { span.push({ ranges: segs[first - 1].tail, idle: true }); skip = first; }
+  for (const seg of segs.slice(skip)) {
     if (fixed.has(seg.id)) { // everything up to the action itself takes exactly as long as the speech takes to get to its words
       place(fixed.get(seg.id) - t, [{ ranges: takeFront(seg.head, seg.lead), pointer: true }]);
-      span.push({ ranges: dropFront(seg.head, seg.lead) }, { ranges: seg.tail, idle: true });
-    } else span.push({ ranges: seg.head, beat: seg.id != null }, { ranges: seg.tail, idle: true });
+      placed.set(seg.id, t);
+      const moving = dropFront(seg.head, seg.lead); const end = seg.whole ? null : ends.get(seg.id);
+      const speed = end != null && sum(moving) > 0.6 ? Math.max(1 / MAX_SPEED, Math.min(MAX_SPEED, sum(moving) / Math.max(0.3, end - t))) : 1; // a movement lasts as long as the words about it
+      span.push({ ranges: moving, speed, whole: seg.whole }, { ranges: seg.tail, idle: true });
+    } else span.push({ ranges: seg.head, beat: seg.id != null, whole: seg.whole }, { ranges: seg.tail, idle: true });
   }
   // the end: with a speech the picture ends with it (but the last action is always seen); without one, everything as it is
   place(audioDur ? Math.max(audioDur + END_PAD - t, GAP + END_PAD) : length(span) + BEAT * span.filter((g) => g.beat).length + END_PAD);
 
-  const videoTime = (raw) => { let v = 0; for (const a of atoms) { if (raw < a.e) return v + Math.max(0, raw - a.s); v += a.e - a.s + a.hold; } return v; };
-  const at = new Map(segs.filter((s) => s.id != null).map((s) => [s.id, fixed.get(s.id) ?? videoTime(s.raw)]));
+  const videoTime = (raw) => { let v = 0; for (const a of atoms) { if (raw < a.e) return v + Math.max(0, raw - a.s) / (a.speed || 1); v += played(a) + a.hold; } return v; };
+  const at = new Map(segs.filter((s) => s.id != null).map((s) => [s.id, placed.get(s.id) ?? videoTime(s.raw)]));
   return { atoms, at, total: t };
 }
 
@@ -123,15 +171,16 @@ export function planSync({ segs, cues = new Map(), audioDur = 0 }) {
 // every atom is rendered on its own (frame-exact, little memory), then they are joined without re-encoding
 export async function renderVideo(take, atoms, work) {
   const enc = await videoEncoder(); const fps = SCREEN.fps; const dir = path.join(work, 'parts'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
-  const list = []; let time = 0;
+  const list = []; const jobs = []; let time = 0;
   for (const a of atoms) {
-    const before = Math.round(time * fps); time += a.e - a.s + a.hold; const frames = Math.round(time * fps) - before;
+    const before = Math.round(time * fps); time += played(a) + a.hold; const frames = Math.round(time * fps) - before;
     if (frames <= 0) continue;
     const file = path.join(dir, `${String(list.length).padStart(4, '0')}.mp4`);
-    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', a.s.toFixed(3), '-t', Math.max(0.1, a.e - a.s).toFixed(3), '-i', take,
-      '-vf', `setpts=PTS-STARTPTS,fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2,tpad=stop_mode=clone:stop_duration=${(a.hold + 2).toFixed(3)}`, '-frames:v', String(frames), '-an', ...enc, file]);
+    jobs.push(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', a.s.toFixed(3), '-t', Math.max(0.1, a.e - a.s).toFixed(3), '-i', take,
+      '-vf', `setpts=(PTS-STARTPTS)/${(a.speed || 1).toFixed(5)},fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2,tpad=stop_mode=clone:stop_duration=${(a.hold + 2).toFixed(3)}`, '-frames:v', String(frames), '-an', ...enc, file]);
     list.push(`file '${path.basename(file)}'`);
   }
+  await pool(jobs, 3, (args) => run('ffmpeg', args));
   if (!list.length) throw new Error('Nothing is left of the recording after cutting.');
   const lf = path.join(dir, 'list.txt'); fs.writeFileSync(lf, list.join('\n'));
   const video = path.join(work, 'video.mp4');
@@ -144,8 +193,9 @@ export async function durationOf(file) {
   return Number(stdout.toString().trim()) || 0;
 }
 // the take with the thinking time cut out. -> { video (in `work`), at: Map(action id -> seconds in it), total }
-export async function tighten(take, actions, skip, work) {
-  const plan = planSync({ segs: segments(actions, await freezes(take), await durationOf(take), skip) });
+export async function tighten(take, actions, skip, work, keep) {
+  await settleActions(take, actions);
+  const plan = planSync({ segs: segments(actions, await freezes(take), await durationOf(take), skip, keep) });
   return { video: await renderVideo(take, plan.atoms, work), at: plan.at, total: plan.total };
 }
 // the speech goes in whole, as it is: silence is only added after its end, up to the picture's

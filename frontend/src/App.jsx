@@ -2,11 +2,12 @@ import { FloatEditCtx } from './lib/floatLive.js';
 import { usePanelHelp } from './lib/panelHelp.js';
 import { createPortal } from 'react-dom';
 import Icon from './components/Icon.jsx';
-import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense, lazy } from 'react';
+import { pointerLight } from './lib/glide.js';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState, Suspense, lazy } from 'react';
 import LiveEdge from './components/LiveEdge.jsx';
 import Reroutes from './components/Reroutes.jsx';
 import { RerouteCtx, buildRerouteView, toggleVia } from './lib/reroute.js';
-import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, addEdge, NodeChangeset, EdgeChangeset, useReactFlow } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, Controls, addEdge, NodeChangeset, EdgeChangeset, useReactFlow } from '@xyflow/react';
 import { api, runsApi } from './lib/api.js';
 import { nodeTypes, defaultNodeData, NOT_IN_PREVIEW } from './lib/registry.js';
 import NodePanel from './components/NodePanel.jsx';
@@ -33,17 +34,25 @@ import { syncLinks } from './lib/sync.js';
 import { spliceIn, continueRest } from './lib/chain.js';
 import { orderNodes, timelineChain, isTerminal, validateChain } from './lib/order.js';
 import { PreviewCtx } from './lib/previewCtx.js';
-import { START_TRIGGERS, setAgentList, startAgentOptions, previewSourceOf, previewKind, videoFilter, cmpType, varKind, inputInfo, lockOf, wireTarget, retypeVariable, ATTACH_LABEL, isMain, isTool, isAttachment, isVideo, isTransition, attachmentsOf, chromaParams, TOOL_OUTPUTS, hasTriggerIn, hasFinishOut, isTriggerSource, webhookFormats, setWebhookFormats, setToolOptions, optionOf, isOptionHandle, parentOf, promptOf, parentType, nodeTitle, PARENTS, mainEdges } from './lib/graph.js';
+import { webIO, START_TRIGGERS, waitRules, isDriven, plannerDraft, wiredText, setAgentList, startAgentOptions, previewSourceOf, previewKind, videoFilter, cmpType, varKind, inputInfo, lockOf, wireTarget, retypeVariable, ATTACH_LABEL, isMain, isTool, isAttachment, isVideo, isTransition, attachmentsOf, chromaParams, TOOL_OUTPUTS, hasTriggerIn, hasFinishOut, isTriggerSource, webhookFormats, setWebhookFormats, setToolOptions, optionOf, isOptionHandle, parentOf, promptOf, parentType, nodeTitle, PARENTS, mainEdges } from './lib/graph.js';
 import { GroupPicker, ProjectTabs, NONE } from './components/GroupBar.jsx';
 import Home from './components/Home.jsx';
+import { HeaderCrab, CrabBusy } from './components/Crab.jsx';
+import CanvasCrab from './components/CanvasCrab.jsx';
 import { pushRecent } from './lib/homeData.js';
-const AboutStudio = lazy(() => import('./components/AboutStudio.jsx')); // the animated tour loads only when the logo is clicked
+import { useSteady, useSteadyList, useSteadyValue, useStillProject } from './lib/steady.js';
+const AboutStudio = lazy(() => import('./components/AboutStudio.jsx')); // loads only when the crab is clicked
 
 // Changes that only affect the view (selection, measured size) don't need to be saved.
 const VIEW_ONLY = new Set(['select', 'dimensions']);
 
 const SHOW_FEEDERS = ['prompt', 'context', 'transcript', 'media', 'assets', 'examples', 'skill', 'music']; // sub-nodes whose give port can feed a Web Interface output (a Variable's value port can too)
+// Redrawn only when something they are given changes. In the Editor give them steady props (lib/steady.js), never a fresh object or function.
+const [NodePanelM, VideoPanelM, AddMenuM, FilesMenuM, RunDrawerM, ReroutesM, AnnotationsM] = [NodePanel, VideoPanel, AddMenu, FilesMenu, RunDrawer, Reroutes, Annotations].map((C) => memo(C));
+const FIT_PAD = { top: '130px', right: '48px', bottom: '80px', left: '48px' }; /* the top bar floats over the canvas */ const FIT_VIEW = { maxZoom: 1, padding: FIT_PAD }; const DELETE_KEYS = ['Backspace', 'Delete']; const PRO = { hideAttribution: true }; const NO_SHAPES = [];
 const EDGE_TYPES = { default: LiveEdge }; // every wire: React Flow's bezier + the comet shown when something flows through it
+// Development only: when Vite swaps this file into an open page the editor starts again. That is not the user opening the project, so it must not fire its Startup Trigger.
+const swappedAt = import.meta.hot?.data.seen ? Date.now() : 0; if (import.meta.hot) import.meta.hot.data.seen = true;
 function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
   const [project, setProject] = useState(null); const [loadErr, setLoadErr] = useState('');
   const agents = useAgents(); setAgentList(agents); // the Start node's Model / Effort ports are per agent
@@ -63,12 +72,13 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
   };
   const setTab = (t) => { setTabRaw(t); setAsidePeek(true); }; const [filesOpen, setFilesOpen] = useState(new URLSearchParams(location.search).get('tab') === 'files'); // Files moved from a tab to the "+ Files" button
   const [runs, setRuns] = useState([]); const [runId, setRunId] = useState(null); const [previews, setPreviews] = useState({});
-  const [termOpen, setTermOpen] = useState(true); const [paintTool, setPaintTool] = useState('select'); const [rrSel, setRrSel] = useState(null); const [rrPick, setRrPick] = useState(false);
+  const [termOpen, setTermOpen] = useState(false); const [paintTool, setPaintTool] = useState('select'); const [rrSel, setRrSel] = useState(null); const [rrPick, setRrPick] = useState(false);
   const [agentsOpenId, setAgentsOpenId] = useState(null); const [clipPicker, setClipPicker] = useState(false); const [tplPicker, setTplPicker] = useState(false); const [shareGroup, setShareGroup] = useState(null); const [shareSaved, setShareSaved] = useState(null); const [presetPicker, setPresetPicker] = useState(false); const [ctxMenu, setCtxMenu] = useState(null); const [shareNode, setShareNode] = useState(null); const [presetMissing, setPresetMissing] = useState(null); const [renderDlg, setRenderDlg] = useState(null); // {mode:'render'} | {mode:'export', run}; hooks must stay above the early returns
   const [termH, setTermH] = useState(() => Number(localStorage.getItem('sf.termH')) || 320);
   const [backendDown, setBackendDown] = useState(false);
   const rf = useReactFlow(); const timer = useRef(); const latest = useRef(); const knownRev = useRef(0); const engSince = useRef(null); const dirty = useRef(false); const version = useRef(0); const runsJson = useRef('');
   const splitNote = useRef(null); // set by continueRest (inside a state update), shown once the new state has rendered
+  const steady = useSteady(); const [listsV, setListsV] = useState(0); // listsV: the option lists the nodes read (lib/graph.js) have loaded
   const history = useUndo(); const [saveCount, setSaveCount] = useState(0); const prevRuns = useRef(null);
 
   useEffect(() => { localStorage.setItem('sf.termH', String(termH)); }, [termH]);
@@ -80,11 +90,11 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
 
   useEffect(() => {
     // reopened: the same project reloaded after a rename / menu action — not an "open" (no Startup Trigger)
-    api.project(projectId, !reopened).then((p) => { latest.current = p; knownRev.current = p.rev || 0; setProject(p); onProject?.(p); })
+    api.project(projectId, !reopened && Date.now() - swappedAt > 5000).then((p) => { latest.current = p; knownRev.current = p.rev || 0; setProject(p); onProject?.(p); })
       .catch((e) => (/not found/i.test(e.message) ? onMissing() : setLoadErr(e.message)));
   }, [projectId]);
 
-  useEffect(() => { api.webhookFormats().then(setWebhookFormats).catch(() => {}); api.webhookOptions().then(setToolOptions).catch(() => {}); }, []);
+  useEffect(() => { const got = (set) => (x) => { set(x); setListsV((v) => v + 1); }; api.webhookFormats().then(got(setWebhookFormats)).catch(() => {}); api.webhookOptions().then(got(setToolOptions)).catch(() => {}); }, []);
   useEffect(() => { if (splitNote.current) { const n = splitNote.current; splitNote.current = null; toast(n.title, n.body, n.kind); } }, [project]);
 
   // Poll runs; only re-render when something actually changed (keeps the canvas smooth).
@@ -177,12 +187,12 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
   }, [applyHistory]);
 
-  const lastAgentStatus = useMemo(() => { const m = {}; for (const r of runs) if (['agent', 'narration', 'speech'].includes(r.kind) && r.node && !m[r.node]) m[r.node] = r.status; return m; }, [runs]);
+  const lastAgentStatus = useSteadyValue(useMemo(() => { const m = {}; for (const r of runs) if (['agent', 'narration', 'speech'].includes(r.kind) && r.node && !m[r.node]) m[r.node] = r.status; return m; }, [runs]));
   // ---- Live activity on the canvas: running nodes glow; when a run starts its incoming wires fire (triggers + inputs),
   // when it ends its On Finish / On Fail / True / False and output wires fire. Each run is animated once, when the poll first sees it
   // (fast runs such as a Comparison may already be over by then: they still play start + end).
   const [fire, setFire] = useState({}); const [flash, setFlash] = useState({}); const seenRuns = useRef(null);
-  const runningIds = useMemo(() => { const s = new Set(); for (const r of runs) if (r.status === 'running') { if (r.node) s.add(r.node); else if (r.kind === 'pipeline') { const st = project?.nodes.find((n) => n.type === 'start'); if (st) s.add(st.id); } } return s; }, [runs, project?.nodes]);
+  const runningIds = useSteadyValue(useMemo(() => { const s = new Set(); for (const r of runs) if (r.status === 'running') { if (r.node) s.add(r.node); else if (r.kind === 'pipeline') { const st = project?.nodes.find((n) => n.type === 'start'); if (st) s.add(st.id); } } return s; }, [runs, project?.nodes]));
   useEffect(() => {
     if (!project) return; const first = !seenRuns.current; if (first) seenRuns.current = new Map(); const seen = seenRuns.current;
     const edges = project.edges; const isTrigIn = (e) => e.targetHandle === 'trigger' || String(e.targetHandle).startsWith('trigger-');
@@ -201,7 +211,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
         const outs = ok ? (r.kind === 'compare' ? [r.result ? 'true' : 'false'] : ['finish']) : ['fail'];
         for (const e of edges) if (e.source === r.node) {
           if (outs.includes(e.sourceHandle)) hit(x, e, ok ? 'trigger' : 'fail');
-          else if (ok && (e.sourceHandle === 'output' || e.sourceHandle === 'actions' || e.sourceHandle === 'transcript' || /^(split|tsplit|out):/.test(String(e.sourceHandle || '')))) { hit(x, e, 'data'); for (const g of edges) if (g.source === e.target && (g.sourceHandle === 'value' || g.sourceHandle === 'give')) hit(x, g, 'data'); } // a value delivered into a Variable flows on through its give port
+          else if (ok && (e.sourceHandle === 'output' || e.sourceHandle === 'actions' || e.sourceHandle === 'cues' || e.sourceHandle === 'slides' || e.sourceHandle === 'transcript' || /^(split|tsplit|out):/.test(String(e.sourceHandle || '')))) { hit(x, e, 'data'); for (const g of edges) if (g.source === e.target && (g.sourceHandle === 'value' || g.sourceHandle === 'give')) hit(x, g, 'data'); } // a value delivered into a Variable flows on through its give port
         }
       }
     }
@@ -209,10 +219,11 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
     steps.sort((x, y) => x.at - y.at);
     steps.forEach((x, i) => setTimeout(() => {
       const key = `${Date.now()}-${i}`; const fe = Object.fromEntries(Object.entries(x.fe).map(([id, kind]) => [id, { kind, key }]));
-      setFire((cur) => ({ ...cur, ...fe })); setFlash((cur) => ({ ...cur, ...x.fl }));
+      setFire((cur) => ({ ...cur, ...fe })); setFlash((cur) => ({ ...cur, ...Object.fromEntries(Object.entries(x.fl).filter(([id, k]) => !(k === 'fire' && ['done', 'fail'].includes(cur[id])))) })); // how a node ended says more than the trigger it fired: keep that flash
       setTimeout(() => { setFire((cur) => { const n = { ...cur }; for (const id of Object.keys(fe)) if (n[id]?.key === key) delete n[id]; return n; }); setFlash((cur) => { const n = { ...cur }; for (const id of Object.keys(x.fl)) if (n[id] === x.fl[id]) delete n[id]; return n; }); }, 2600);
     }, Math.min(i, 12) * 450)); // one step every 0.45 s (a long burst is capped so the canvas never lags far behind)
   }, [runs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setters = useRef(new Map()); const setterOf = (id) => { let f = setters.current.get(id); if (!f) setters.current.set(id, f = (patch) => change((p) => ({ ...p, nodes: p.nodes.map((x) => (x.id === id ? { ...x, data: { ...x.data, ...patch } } : x)) }))); return f; }; // one function per node, always the same one (change never changes)
   const view = useMemo(() => {
     if (!project) return [];
     const { nodes, edges } = project;
@@ -223,7 +234,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
       }
       if (n.type === 'webapp') { // what each input is on the page, from what it is wired to: a trigger = a button; otherwise the kind of the input it feeds
         const trig = (e) => e.targetHandle === 'trigger' || String(e.targetHandle).startsWith('trigger-');
-        const ptype = Object.fromEntries((n.data?.inputs || []).map((p) => {
+        const ptype = Object.fromEntries(webIO(n.data).inputs.map((p) => {
           if (edges.some((e) => e.source === n.id && e.sourceHandle === `out:${p.id}` && trig(e))) return [p.id, 'button'];
           const w = wireTarget(nodes, edges, n.id, `out:${p.id}`);
           const k = w?.option ? ({ enum: 'choice', number: 'number', boolean: 'switch' })[w.option.kind] || 'text' : w?.kind === 'file' ? (p.fileMode === 'pick' ? 'choice' : 'file') : w ? 'text' : null; return [p.id, k];
@@ -231,16 +242,16 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
         if (JSON.stringify(ptype) !== JSON.stringify(n.data?._ptype || {})) n = { ...n, data: { ...n.data, _ptype: ptype } };
       }
       if (n.type === 'webapp') { // what each OUTPUT shows, from the node feeding it
-        const otype = Object.fromEntries((n.data?.outputs || []).map((o) => { const e = edges.find((x) => x.target === n.id && x.targetHandle === `show:${o.id}`); const s = e && nodes.find((x) => x.id === e.source); if (!s) return [o.id, null];
-          const k = s.type === 'variable' ? ({ text: 'text', choice: 'text', number: 'number', boolean: 'yes/no', list: 'list', map: 'map', file: 'file' })[s.data?.type] || 'text' : ({ prompt: 'text', context: 'text', transcript: 'transcript', media: 'media', assets: 'files', examples: 'images', skill: 'text', music: 'audio' })[s.type] || 'file'; return [o.id, k]; }).filter(([, k]) => k));
+        const otype = Object.fromEntries(webIO(n.data).outputs.map((o) => { const e = edges.find((x) => x.target === n.id && x.targetHandle === `show:${o.id}`); const s = e && nodes.find((x) => x.id === e.source); if (!s) return [o.id, null];
+          const k = s.type === 'variable' ? ({ text: 'text', choice: 'text', number: 'number', boolean: 'yes/no', list: 'list', map: 'map', file: 'file' })[s.data?.type] || 'text' : ({ prompt: 'text', context: 'text', transcript: 'transcript', media: 'media', assets: 'files', examples: 'images', skill: 'text', music: 'audio', previewscreen: 'preview', vdesktop: 'live screen' })[s.type] || 'file'; return [o.id, k]; }).filter(([, k]) => k));
         if (JSON.stringify(otype) !== JSON.stringify(n.data?._otype || {})) n = { ...n, data: { ...n.data, _otype: otype } };
       }
       if (isAttachment(n)) { const par = parentOf(nodes, edges, n.id); const orphan = (!par || !PARENTS[n.type].includes(parentType(par))) && !edges.some((e) => e.source === n.id && e.sourceHandle === 'give'); /* wired by its give port into a tool's input (Media Merger, Media Injector, Outgoing Webhook…) = in use */ const shared = par?.type === 'start'; return orphan === !!n.data._orphan && shared === !!n.data._shared ? n : { ...n, data: { ...n.data, _orphan: orphan, _shared: shared } }; }
       if (n.type === 'start') { const k = attachmentsOf(nodes, edges, n.id).length; const ao = startAgentOptions(nodes); const same = JSON.stringify(ao) === JSON.stringify(n.data._agentOpts || []); return k === (n.data._shared || 0) && same && n.deletable === false ? n : { ...n, deletable: false, data: { ...n.data, _shared: k, _agentOpts: ao } }; }
       if (n.type === 'finish') return n.deletable === false ? n : { ...n, deletable: false }; // Start and Finish can never be deleted
-      if (n.type === 'setvalue') return { ...n, data: { ...n.data, _pid: project.id, _set: (patch) => change((p) => ({ ...p, nodes: p.nodes.map((x) => (x.id === n.id ? { ...x, data: { ...x.data, ...patch } } : x)) })) } };
-      if (n.type === 'variable') { const lock = lockOf(nodes, edges, n); const fed = edges.some((e) => e.target === n.id && e.targetHandle === 'input'); return { ...n, data: { ...n.data, _pid: project.id, _lock: lock ? { type: lock.type, key: lock.key, label: lock.label } : null, _fed: fed, _set: (patch) => change((p) => ({ ...p, nodes: p.nodes.map((x) => (x.id === n.id ? { ...x, data: { ...x.data, ...patch } } : x)) })) } }; }
-      if (isTool(n)) { const atts = attachmentsOf(nodes, edges, n.id); const att = { prompt: atts.some((a) => a.type === 'prompt'), context: atts.filter((a) => a.type === 'context').length, skill: atts.some((a) => a.type === 'skill'), media: atts.some((a) => a.type === 'media'), transcript: atts.some((a) => a.type === 'transcript'), tools: atts.filter((a) => a.type === 'mcptool').length, narration: n.type === 'vdesktop' && edges.some((e) => e.target === n.id && e.targetHandle === 'in:transcript') }; return { ...n, data: { ...n.data, _att: att, _run: lastAgentStatus[n.id], ...(n.type === 'chromakey' ? { _media: atts.filter((a) => a.type === 'media').map((a) => ({ id: a.id, file: a.data?.file || '' })) } : {}), ...(n.type === 'framepuller' ? { _pct: (() => { const e = edges.find((x) => x.target === n.id && x.targetHandle === 'in:percent' && x.sourceHandle === 'value'); return e ? (nodes.find((x) => x.id === e.source)?.data?.value ?? '') : undefined; })() } : {}), ...(n.type === 'previewscreen' ? { _src: (() => { const l = edges.find((x) => x.target === n.id && x.targetHandle === 'input' && x.sourceHandle === 'live'); if (l) return { kind: 'live', node: l.source, label: nodeTitle(nodes.find((x) => x.id === l.source)) }; const e = edges.find((x) => x.target === n.id && x.targetHandle === 'input' && x.sourceHandle === 'give'); if (e) return previewSourceOf(nodes.find((x) => x.id === e.source)); const f = edges.find((x) => x.target === n.id && x.targetHandle === 'input'); if (!f) return null; const fs = nodes.find((x) => x.id === f.source); if (isVideo(fs) && !f.sourceHandle) { const vf = fs.data?.videoFile; const k = previewKind(vf); return k ? { ref: `videos/${vf}`, kind: k, in: fs.data.in, out: fs.data.out, alpha: fs.data.videoAlpha, label: nodeTitle(fs) } : null; } const sh = n.data?.shown; return sh ? { ...sh, kind: previewKind(sh.ref) } : null; })() } : {}) } }; }
+      if (n.type === 'setvalue') return { ...n, data: { ...n.data, _pid: project.id, _set: setterOf(n.id) } };
+      if (n.type === 'variable') { const lock = lockOf(nodes, edges, n); const fed = edges.some((e) => e.target === n.id && e.targetHandle === 'input'); return { ...n, data: { ...n.data, _pid: project.id, _lock: lock ? { type: lock.type, key: lock.key, label: lock.label } : null, _fed: fed, _set: setterOf(n.id) } }; }
+      if (isTool(n)) { const atts = attachmentsOf(nodes, edges, n.id); const filmed = n.type === 'screencast' && edges.some((e) => e.target === n.id && e.targetHandle === 'opt:done'); const plan = n.type === 'planner' ? plannerDraft(nodes, edges, n) : ''; const att = { ...(filmed ? { filmed: wiredText(nodes, edges, n, 'done') ? 'yes' : 'empty' } : {}), ...(plan ? { draft: plan.length > 90 ? `${plan.slice(0, 90)}…` : plan } : {}), prompt: atts.some((a) => a.type === 'prompt'), context: atts.filter((a) => a.type === 'context').length, skill: atts.some((a) => a.type === 'skill'), media: atts.some((a) => a.type === 'media'), transcript: atts.some((a) => a.type === 'transcript'), tools: atts.filter((a) => a.type === 'mcptool').length, narration: n.type === 'vdesktop' && edges.some((e) => e.target === n.id && e.targetHandle === 'in:transcript'), ...(n.type === 'vdesktop' ? { driven: isDriven(edges, n), hold: waitRules(edges, n).hold } : {}) }; return { ...n, data: { ...n.data, _att: att, _run: lastAgentStatus[n.id], ...(n.type === 'chromakey' ? { _media: atts.filter((a) => a.type === 'media').map((a) => ({ id: a.id, file: a.data?.file || '' })) } : {}), ...(n.type === 'framepuller' ? { _pct: (() => { const e = edges.find((x) => x.target === n.id && x.targetHandle === 'in:percent' && x.sourceHandle === 'value'); return e ? (nodes.find((x) => x.id === e.source)?.data?.value ?? '') : undefined; })() } : {}), ...(n.type === 'previewscreen' ? { _src: (() => { const l = edges.find((x) => x.target === n.id && x.targetHandle === 'input' && x.sourceHandle === 'live'); if (l) return { kind: 'live', node: l.source, label: nodeTitle(nodes.find((x) => x.id === l.source)) }; const e = edges.find((x) => x.target === n.id && x.targetHandle === 'input' && x.sourceHandle === 'give'); if (e) return previewSourceOf(nodes.find((x) => x.id === e.source)); const f = edges.find((x) => x.target === n.id && x.targetHandle === 'input'); if (!f) return null; const fs = nodes.find((x) => x.id === f.source); if (isVideo(fs) && !f.sourceHandle) { const vf = fs.data?.videoFile; const k = previewKind(vf); return k ? { ref: `videos/${vf}`, kind: k, in: fs.data.in, out: fs.data.out, alpha: fs.data.videoAlpha, label: nodeTitle(fs) } : null; } const sh = n.data?.shown; return sh ? { ...sh, kind: previewKind(sh.ref) } : null; })() } : {}) } }; }
       if (!isMain(n) || isTerminal(n)) return n;
       const atts = attachmentsOf(nodes, edges, n.id); const count = (t) => atts.filter((a) => a.type === t).length;
       const filesIn = (t) => atts.filter((a) => a.type === t).reduce((k, a) => k + (a.data?.files?.length || 0), 0);
@@ -250,22 +261,24 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
   }, [project?.nodes, project?.edges, lastAgentStatus, agents]);
   const edgesView = useMemo(() => project?.edges.filter((e) => { if (agents.length && /^opt:(model|effort):/.test(String(e.targetHandle)) && project.nodes.find((n) => n.id === e.target)?.type === 'start' && !startAgentOptions(project.nodes).some((o) => `opt:${o.key}` === e.targetHandle)) return false; /* an agent port that is not shown (e.g. its Manim node was deleted) */ const t = String(e.targetHandle).startsWith('in:') && project.nodes.find((n) => n.id === e.target); return !((t?.type === 'compare' || t?.type === 'arithmetic' || t?.type === 'mediamerge') && !(t.data?.inputs || []).some((i) => `in:${i.id}` === e.targetHandle)); }).map((e) => ((e.sourceHandle || '').startsWith?.('out:') && (e.targetHandle === 'trigger' || String(e.targetHandle).startsWith('trigger-')) ? { ...e, animated: false, className: 'trig-edge receive' } : e.sourceHandle === 'output' || e.sourceHandle === 'actions' || e.sourceHandle === 'give' || String(e.sourceHandle).startsWith('split:') || String(e.sourceHandle).startsWith('tsplit:') || String(e.sourceHandle).startsWith('out:') ? { ...e, animated: false, className: 'out-edge' } : ['finish', 'fail', 'receive', 'preview', 'render', 'true', 'false'].includes(e.sourceHandle) ? { ...e, animated: false, className: `trig-edge ${e.sourceHandle === 'true' ? 'finish' : e.sourceHandle === 'false' ? 'fail' : e.sourceHandle}` } : isAttachment(project.nodes.find((n) => n.id === e.source)) ? { ...e, animated: false, className: 'attach-edge', targetHandle: 'attach' } : e)) || [], [project?.nodes, project?.edges]);
   // live layer on top of the canvas view (classes only: nothing here is saved)
-  const liveView = useMemo(() => view.map((n) => { if (n.data?._src?.kind === 'live') n = { ...n, data: { ...n.data, _recording: runningIds.has(n.data._src.node) } }; const run = runningIds.has(n.id); const f = flash[n.id]; if (!run && !f) return n; return { ...n, className: [n.className, run && 'live-running', f && `live-${f}`].filter(Boolean).join(' ') }; }), [view, runningIds, flash]);
+  // a recorder still “runs” while it edits its take, after its desktop has closed: the take is listed among the run's files from that moment
+  const filmed = useSteadyValue(useMemo(() => new Set(runs.filter((r) => r.status === 'running' && r.kind === 'vdesktop' && (r.files || []).some((f) => /^outputs\/vdesktop\/[^/]+\/take\.mp4$/.test(f))).map((r) => r.node)), [runs]));
+  const liveView = useSteadyList(useMemo(() => view.map((n) => { if (n.data?._src?.kind === 'live') n = { ...n, data: { ...n.data, _recording: runningIds.has(n.data._src.node), _editing: filmed.has(n.data._src.node) } }; const run = runningIds.has(n.id); const f = flash[n.id]; if (!run && !f) return n; return { ...n, className: [n.className, run && 'live-running', f && `live-${f}`].filter(Boolean).join(' ') }; }), [view, runningIds, filmed, flash]), useMemo(() => ({}), [listsV, agents]));
   const rrView = useMemo(() => buildRerouteView(project?.reroutes, project?.edges), [project?.reroutes, project?.edges]);
   const titleOf = useCallback((id) => { const n = latest.current?.nodes.find((x) => x.id === id); return n ? nodeTitle(n) : id; }, []);
   const placeReroute = useCallback((pt) => { const id = `rr${Date.now().toString(36)}${Math.random().toString(36).slice(2, 4)}`; change((p) => ({ ...p, reroutes: [...(p.reroutes || []), { id, x: Math.round(pt.x - 21), y: Math.round(pt.y - 21), inSide: 'left', outSide: 'right' }] })); setRrSel(id); setRrPick(true); }, [change]);
-  const liveEdges = useMemo(() => edgesView.map((e) => {
+  const liveEdges = useSteadyList(useMemo(() => edgesView.map((e) => {
     const f = fire[e.id]; const feed = runningIds.has(e.target) && !(e.targetHandle === 'trigger' || String(e.targetHandle).startsWith('trigger-')); // an input of a running node: it is being read
     if (!f && !feed) return e;
     return { ...e, className: [e.className, feed && 'live-feed', f && `live-fire ${f.kind}`].filter(Boolean).join(' '), data: { ...(e.data || {}), _fire: f || null } };
-  }), [edgesView, fire, runningIds]);
+  }), [edgesView, fire, runningIds]));
 
   // Timeline is a single chain: no self-loops, one way in, one way out, no transition → transition.
   const isSplitHandle = (dst, h) => dst.type === 'mediasplit' && String(h).startsWith('in:') && (dst.data?.splits || []).some((s) => `in:${s.id}` === h);
   const isValidConnection = useCallback((c) => {
     const p = latest.current; if (!p || c.source === c.target) return false;
     const src = p.nodes.find((n) => n.id === c.source); const dst = p.nodes.find((n) => n.id === c.target); if (!src || !dst) return false;
-    if (String(c.targetHandle || '').startsWith('show:')) return dst.type === 'webapp' && (dst.data?.outputs || []).some((o) => `show:${o.id}` === c.targetHandle) && ((src.type === 'variable' && c.sourceHandle === 'value') || (c.sourceHandle === 'give' && SHOW_FEEDERS.includes(src.type))) && !p.edges.some((e) => e.target === dst.id && e.targetHandle === c.targetHandle); // a Web Interface OUTPUT: a Variable, or a Prompt / Context / Transcript / Media / Assets / Examples / Skill / Background Track node, is shown on the page (one feed per output)
+    if (String(c.targetHandle || '').startsWith('show:')) return dst.type === 'webapp' && webIO(dst.data).outputs.some((o) => `show:${o.id}` === c.targetHandle) && ((src.type === 'variable' && c.sourceHandle === 'value') || (c.sourceHandle === 'give' && SHOW_FEEDERS.includes(src.type)) || (src.type === 'previewscreen' && c.sourceHandle === 'view') || (src.type === 'vdesktop' && c.sourceHandle === 'live')) && !p.edges.some((e) => e.target === dst.id && e.targetHandle === c.targetHandle); // a Web Interface OUTPUT: a Variable, or a Prompt / Context / Transcript / Media / Assets / Examples / Skill / Background Track node, a Preview Screen or a Virtual Desktop Agent's live screen, is shown on the page (one feed per output)
     if (c.targetHandle === 'trigger-condition' && src.type === 'variable' && c.sourceHandle === 'value') return dst.type === 'repeat' && src.data?.type === 'boolean' && !p.edges.some((e) => e.target === c.target && e.targetHandle === 'trigger-condition'); // a boolean Variable is a Repeat's condition too (it holds while the Variable is true); a value is taken from ONE wire only
     if (src.type === 'finish') { // the Finish node's Preview / Render ports -> a tool's Trigger, or Start's Preview / Render trigger
       if (c.sourceHandle !== 'preview' && c.sourceHandle !== 'render') return false;
@@ -329,8 +342,10 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
         return c.targetHandle === 'input' && !!webhookFormats[dst.type] && (isAttachment(dst) || dst.type === 'pptx' || dst.type === 'pptemplate') && oneFeed;
       }
       if (src.type === 'vdesktop') return c.targetHandle === 'input' && oneFeed && ((c.sourceHandle === 'output' && dst.type === 'media') || (c.sourceHandle === 'actions' && dst.type === 'variable')); // recording -> a Media node, the action list -> a Variable
+      if (src.type === 'screencast') return c.targetHandle === 'input' && oneFeed && (c.sourceHandle === 'output' || c.sourceHandle === 'cues') && dst.type === 'variable'; // the script, and the cue sheet (links & code)
+      if (src.type === 'planner') return c.targetHandle === 'input' && oneFeed && (c.sourceHandle === 'output' || c.sourceHandle === 'slides') && dst.type === 'variable'; // the action plan, and the slide brief
       if (TOOL_OUTPUTS[src.type]?.includes('variable')) return c.sourceHandle === 'output' && dst.type === 'variable' && c.targetHandle === 'input' && oneFeed; // Script Writer -> a Variable's input (its give port then feeds e.g. VoiceBox → Script)
-      if (c.sourceHandle === 'transcript') return (src.type === 'fishclone' || src.type === 'actionsync') && dst.type === 'transcript' && c.targetHandle === 'input' && oneFeed; // the Transcript dot of the Fish Voice Clone / Action Sync -> a Transcript node
+      if (c.sourceHandle === 'transcript') return (src.type === 'fishclone' || src.type === 'fishpatch' || src.type === 'actionsync') && dst.type === 'transcript' && c.targetHandle === 'input' && oneFeed; // the Transcript dot of the Fish Voice Clone / Action Sync -> a Transcript node
       if (src.type === 'actionsync') return c.sourceHandle === 'output' && dst.type === 'media' && c.targetHandle === 'input' && oneFeed; // Action Sync's media dot -> a Media node
       return c.sourceHandle === 'output' && c.targetHandle === 'input' && isAttachment(dst) && !!TOOL_OUTPUTS[src.type]?.includes(dst.type) && oneFeed; // ToolBox output port -> a sub-node's input port
     }
@@ -347,7 +362,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
     }
     if (c.sourceHandle === 'give' && dst.type === 'previewscreen') return c.targetHandle === 'input' && !!previewSourceOf(src) && !p.edges.some((e) => e.target === dst.id && e.targetHandle === 'input'); // a Media node, or an Assets node holding a showable file: one feed
     if (c.sourceHandle === 'give') { // a sub-node's value -> an input port of an Outgoing Webhook (one feed per input; the type decides what can feed it)
-      const list = dst.type === 'mediamerge' || dst.type === 'fishprofile' ? (dst.data?.inputs || []).map((i) => ({ ...i, type: 'file', only: ['media'] })) : dst.type === 'fishscript' ? [{ id: 'prompt', type: 'text', only: ['prompt', 'context'] }] : dst.type === 'outwebhook' ? dst.data?.inputs : dst.type === 'shellcmd' ? [{ id: 'cmd', type: 'text' }] : dst.type === 'base64enc' ? [{ id: 'src', type: 'file', only: ['media', 'assets', 'transcript', 'context'] }] : dst.type === 'mediainject' || dst.type === 'transmod' ? [{ id: 'transcript', type: 'file', only: ['transcript'] }] : dst.type === 'vdesktop' ? [{ id: 'transcript', type: 'file', only: ['transcript'] }, { id: 'wallpaper', type: 'file', only: ['assets'] }] : dst.type === 'wpm' ? [{ id: 'media', type: 'file', only: ['media'] }, { id: 'transcript', type: 'file', only: ['transcript'] }] : dst.type === 'actionsync' ? [{ id: 'recording', type: 'file', only: ['media'] }, { id: 'speech', type: 'file', only: ['media'] }, { id: 'transcript', type: 'file', only: ['transcript'] }] : dst.type === 'mediasplit' ? dst.data?.splits?.map((s) => ({ ...s, type: 'text' })) : null; // Media Splitter splits are text inputs
+      const list = dst.type === 'mediamerge' || dst.type === 'fishprofile' ? (dst.data?.inputs || []).map((i) => ({ ...i, type: 'file', only: ['media'] })) : dst.type === 'fishscript' ? [{ id: 'prompt', type: 'text', only: ['prompt', 'context'] }] : dst.type === 'outwebhook' ? dst.data?.inputs : dst.type === 'shellcmd' ? [{ id: 'cmd', type: 'text' }] : dst.type === 'base64enc' ? [{ id: 'src', type: 'file', only: ['media', 'assets', 'transcript', 'context'] }] : dst.type === 'mediainject' || dst.type === 'transmod' ? [{ id: 'transcript', type: 'file', only: ['transcript'] }] : dst.type === 'vdesktop' ? [{ id: 'transcript', type: 'file', only: ['transcript'] }, { id: 'wallpaper', type: 'file', only: ['assets'] }, { id: 'slides', type: 'file', only: ['assets'] }] : dst.type === 'wpm' ? [{ id: 'media', type: 'file', only: ['media'] }, { id: 'transcript', type: 'file', only: ['transcript'] }] : dst.type === 'actionsync' ? [{ id: 'recording', type: 'file', only: ['media'] }, { id: 'speech', type: 'file', only: ['media'] }, { id: 'transcript', type: 'file', only: ['transcript'] }] : dst.type === 'mediasplit' ? dst.data?.splits?.map((s) => ({ ...s, type: 'text' })) : null; // Media Splitter splits are text inputs
       const inp = list && String(c.targetHandle).startsWith('in:') ? list.find((i) => `in:${i.id}` === c.targetHandle) : null;
       return !!inp && (inp.only || (inp.type === 'file' ? ['media', 'transcript', 'assets'] : ['prompt', 'context', 'transcript'])).includes(src.type) && !p.edges.some((e) => e.target === dst.id && e.targetHandle === c.targetHandle);
     }
@@ -365,6 +380,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
     return !(src.type === 'transition' && dst.type === 'transition');
   }, []);
 
+  const shown = useStillProject(project); // for the panels and menus: they do not follow a node while it is being dragged
   if (loadErr) return <div className="center"><div className="err">Could not load project: {loadErr}</div></div>;
   const panelHelpRef = usePanelHelp(`${tab}:${project?.nodes.find((n) => n.selected)?.id || ''}`); // before the early return: hooks must always run
   if (!project) return <div className="center"><div className="spinner late" /></div>; // spinner only appears if loading is slow (no flash on tab switch)
@@ -420,9 +436,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
     const label = { variable: 'Variable', context: 'Context', prompt: 'Prompt' }[type];
     toast(`Now a ${label} node`, [info.toVar ? '' : info.par ? `Attached to ${info.par.data?.title || 'its video node'}.` : 'Drag it onto the attach dot of a video node to use it.', info.dropped ? `${info.dropped} wire${info.dropped === 1 ? '' : 's'} removed.` : '', info.lost ? 'Its images / links were dropped.' : ''].filter(Boolean).join(' '));
   };
-  const actions = { addAttachment };
   const startRun = async (nodeId, spec) => { await save(); const r = await runsApi.start(project.id, spec); openRun(r.id); };
-  const agentsCtx = { projectId: project.id, openId: agentsOpenId, setOpenId: setAgentsOpenId, reveal: (id) => focusNode(id), runs, startRun, openRun, openRunId: runId };
   // Removing a timeline node also removes the attachments hanging off it (and every edge touching a removed node).
   const removeWithAttachments = (p, ids) => {
     const gone = new Set(ids.filter((id) => !isTerminal(p.nodes.find((n) => n.id === id)))); // never Start / Finish
@@ -557,7 +571,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
       return spliceIn(p, lastReal?.id, segments.map((s, i) => ({ id: `n${t}${i}`, type: 'video', selected: i === 0,
         data: { ...defaultNodeData.video, title: s.title || `Part ${i + 1}`, videoFile, transcriptFile, in: s.in, out: s.out } })));
     });
-    setTimeout(() => rf.fitView({ duration: 400, maxZoom: 1 }), 50);
+    setTimeout(() => rf.fitView({ duration: 400, maxZoom: 1, padding: FIT_PAD }), 50);
     setTab('node');
   };
   // Presentation Parser ToolBox node → a chain of Video nodes beside it (each linked to the next, NOT to Start/Finish), every one with an Examples sub-node
@@ -585,7 +599,7 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
       });
       return { ...p, nodes, edges };
     });
-    setTimeout(() => rf.fitView({ duration: 400, maxZoom: 0.9 }), 50);
+    setTimeout(() => rf.fitView({ duration: 400, maxZoom: 0.9, padding: FIT_PAD }), 50);
     toast('Presentation parsed', `${slides.length} video nodes with transitions beside the Presentation Parser node. Connect them into Start → Finish when you are ready.`);
   };
   // "Split the rest": setting/dragging OUT on a video node fills the next video node with [out → end of video]
@@ -618,51 +632,74 @@ function Editor({ projectId, onMissing, onProject, toolSlot, reopened }) {
 
   const menuActions = [
     { id: 'render', icon: 'play', short: rendering ? `${Math.round((fullRender.progress || 0) * 100)}%` : 'Render', label: rendering ? `Rendering… ${Math.round((fullRender.progress || 0) * 100)}%` : 'Render video…', hint: chainProblems.length ? `Can't render yet: ${chainProblems[0]}` : 'Choose format, quality and size, then render the whole timeline', kw: 'render export mp4 webm gif hevc quality file size generate video', disabled: rendering, run: renderVideo },
-    { id: 'terminal', icon: '>_', mono: true, short: 'Terminal', label: 'Terminal', hint: termOpen && runId ? 'Hide the run output' : 'Show the run output (Ctrl+`)', kw: 'terminal logs output console runs', run: () => { if (!runId && runs[0]) setRunId(runs[0].id); setTermOpen((o) => !o); } },
-    { id: 'undo', icon: '↶', short: 'Undo', label: 'Undo', hint: 'Ctrl+Z', kw: 'undo back', disabled: !history.canUndo, run: () => applyHistory('undo') },
-    { id: 'redo', icon: '↷', short: 'Redo', label: 'Redo', hint: 'Ctrl+Shift+Z', kw: 'redo forward', disabled: !history.canRedo, run: () => applyHistory('redo') },
+    { id: 'terminal', icon: 'terminal', on: termOpen, short: 'Terminal', label: 'Terminal', hint: termOpen ? 'Hide the run output (Ctrl+`)' : 'Show the run output (Ctrl+`)', kw: 'terminal logs output console runs', run: () => setTermOpen((o) => !o) },
+    { id: 'undo', icon: 'undo', short: 'Undo', label: 'Undo', hint: 'Ctrl+Z', kw: 'undo back', disabled: !history.canUndo, run: () => applyHistory('undo') },
+    { id: 'redo', icon: 'redo', short: 'Redo', label: 'Redo', hint: 'Ctrl+Shift+Z', kw: 'redo forward', disabled: !history.canRedo, run: () => applyHistory('redo') },
     { id: 'terminals', icon: 'play', short: 'Start/Finish', label: 'Add Start & Finish', hint: 'Wrap the current chain with Start and Finish', kw: 'start finish terminal fix', hidden: !missingTerminal, run: addTerminals },
   ];
 
-  return (<div className="layout">
-    <div className={`canvas${rrPick ? ' rr-picking' : ''}`} onDragOver={(e) => { if (e.dataTransfer.types.includes(NODE_DRAG)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }} onDrop={onNodeDrop} style={{ '--dock': termOpen && runId ? `${termH}px` : '0px' }}>
+  // What the canvas, the panels and the menus get (lib/steady.js): functions that never change, objects that change only with their content.
+  const actions = steady.fns('actions', { addAttachment });
+  const agentsCtx = steady.value('agents', { projectId: project.id, openId: agentsOpenId, setOpenId: setAgentsOpenId, runs, openRun, openRunId: runId, ...steady.fns('agents', { reveal: focusNode, startRun }) });
+  const previewCtx = steady.value('preview', { projectId: project.id, previewKey });
+  const floatCtx = steady.value('float', { previewKey, project: shown, ...steady.fns('float', { setFloating, applyFloat }) });
+  const panel = steady.fns('panel', { update, save, selectNode, addAttachment, deleteNode, addSlideChain, addTemplateNode, setFloating, switchNode, updateSettings, appendNodes, onExport: (run) => setRenderDlg({ mode: 'export', run }) });
+  const menu = steady.fns('menu', { addNode, addPreset, addClip, addSavedTemplate, focusNode, appendNodes, managePresets: () => setPresetPicker(true),
+    renamed: (plan) => change((p) => ({ ...p, nodes: renameRefs(p.nodes, plan) })), moved: (m) => change((p) => ({ ...p, nodes: moveRefs(p.nodes, m.from, m.to, m.name) })), relocated: (moved) => change((p) => ({ ...p, nodes: relocateRefs(p.nodes, moved) })) });
+  const draw = steady.fns('draw', { snapshot: () => history.record({ nodes: project.nodes, edges: project.edges, annotations: project.annotations, reroutes: project.reroutes }), shapes: (annotations) => change((p) => ({ ...p, annotations })),
+    selectShape: () => change((p) => ({ ...p, nodes: p.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)) }), false), hideRun: () => setTermOpen(false) });
+  const flow = steady.fns('flow', {
+    onConnectStart: () => document.body.classList.add('rf-connecting'), onConnectEnd: () => document.body.classList.remove('rf-connecting'),
+    onNodeClick: () => { setTab('node'); setCtxMenu(null); },
+    onPaneClick: () => { setAsidePeek(false); setCtxMenu(null); setRrSel(null); setRrPick(false); },
+    onEdgeClick: (ev, edge) => { if (rrPick && rrSel) { ev.stopPropagation(); change((p) => ({ ...p, edges: toggleVia(p.edges, edge.id, rrSel) })); } },
+    onNodeContextMenu: (e, n) => { e.preventDefault(); if (!(project.nodes.filter((x) => x.selected).length > 1 && project.nodes.find((x) => x.id === n.id)?.selected)) selectNode(n.id); /* right-click inside a multi-selection keeps it */ setCtxMenu({ x: e.clientX, y: e.clientY, id: n.id }); },
+    onPaneContextMenu: (e) => { e.preventDefault(); setCtxMenu(null); },
+    onMoveStart: () => setCtxMenu(null),
+    onNodesChange: (cs) => { const c = cs.toArray(); change((p) => { const removed = c.filter((x) => x.type === 'remove').map((x) => x.id); const q = removed.length ? removeWithAttachments(p, removed) : p; return { ...q, nodes: new NodeChangeset(c.filter((x) => x.type !== 'remove')).applyTo(q.nodes) }; }, c.some((x) => !VIEW_ONLY.has(x.type))); },
+    onEdgesChange: (cs) => { const c = cs.toArray(); change((p) => ({ ...p, edges: new EdgeChangeset(c).applyTo(p.edges) }), c.some((x) => x.type !== 'select')); },
+    onConnect: (c) => change((p) => retypeVariable({ ...p, edges: addEdge({ ...c, animated: !c.targetHandle }, p.edges) }, c)),
+  });
+  const shownSel = shown.nodes.find((n) => n.selected);
+
+  return (<div className="layout"><CrabBusy on={running} />
+    <div className={`canvas${rrPick ? ' rr-picking' : ''}`} onDragOver={(e) => { if (e.dataTransfer.types.includes(NODE_DRAG)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }} onDrop={onNodeDrop} style={{ '--dock': termOpen ? `${termH + 10}px` : '0px' }}>
       <div className="fab-wrap">
-        <AddMenu onAdd={addNode} onAnnotate={setPaintTool} onAddPreset={addPreset} onAddClip={addClip} onAddTemplate={addSavedTemplate} onManagePresets={() => setPresetPicker(true)} onSharePreset={(p) => setShareSaved(p)} selectedLabel={selected ? nodeTitle(selected) : ''} nodes={project.nodes} onFocus={focusNode} />
-        <FilesMenu open={filesOpen} setOpen={setFilesOpen} projectId={project.id} runs={runs} openRun={openRun} appendNodes={appendNodes} onAddClip={addClip} onAddPreset={addPreset} onRenamed={(plan) => change((p) => ({ ...p, nodes: renameRefs(p.nodes, plan) }))} nodes={project.nodes} onMoved={(m) => change((p) => ({ ...p, nodes: moveRefs(p.nodes, m.from, m.to, m.name) }))} onRelocated={(moved) => change((p) => ({ ...p, nodes: relocateRefs(p.nodes, moved) }))} />
+        <AddMenuM onAdd={menu.addNode} onAnnotate={setPaintTool} onAddPreset={menu.addPreset} onAddClip={menu.addClip} onAddTemplate={menu.addSavedTemplate} onManagePresets={menu.managePresets} onSharePreset={setShareSaved} selectedLabel={selected ? nodeTitle(selected) : ''} nodes={shown.nodes} onFocus={menu.focusNode} />
+        <FilesMenuM open={filesOpen} setOpen={setFilesOpen} projectId={project.id} runs={runs} openRun={openRun} appendNodes={menu.appendNodes} onAddClip={menu.addClip} onAddPreset={menu.addPreset} onRenamed={menu.renamed} nodes={shown.nodes} onMoved={menu.moved} onRelocated={menu.relocated} />
         {(rendering || saveState !== 'saved') && <span className={`fab-status small save-${saveState}`}>{rendering ? `Rendering… ${Math.round((fullRender.progress || 0) * 100)}%` : saveLabel}</span>}
       </div>
       {toolSlot && createPortal(<div className="hdr-tools">
-        {menuActions.filter((a) => !a.hidden && a.id !== 'render').map((a) => (<button key={a.id} className={`tb-btn ${a.id}`} disabled={a.disabled} title={`${a.label}${a.hint ? ` — ${a.hint}` : ''}`} onClick={a.run}><span className={a.mono ? 'mono' : ''}><Icon name={a.icon} /></span>{a.id === 'undo' || a.id === 'redo' ? null : <span className="tb-lbl">{a.short}</span>}</button>))}
-        {(() => { const a = menuActions.find((x) => x.id === 'render'); return <button className="primary tb-render" disabled={a.disabled} title={`${a.label} — ${a.hint}`} onClick={a.run}>{a.icon && <Icon name={a.icon} />} {a.short}</button>; })()}
-        <button className={`tb-btn aside-toggle ${asideMode === 'shown' ? 'on' : ''}`} title={asideMode === 'shown' ? 'Panel always shown — click to auto-hide it (it then opens when you click a node and closes when you click the empty canvas)' : 'Panel auto-hides — click to keep it always shown'} aria-pressed={asideMode === 'shown'} onClick={toggleAside}><span><Icon name="sidebar" /></span><span className="tb-lbl">Panel</span></button>
-        <button className={`tb-btn settings ${tab === 'settings' ? 'on' : ''}`} title="Project settings" aria-pressed={tab === 'settings'} onClick={() => setTab(tab === 'settings' ? 'video' : 'settings')}><span><Icon name="settings" /></span><span className="tb-lbl">Settings</span></button>
+        {[['undo', 'redo'], ['terminals'], ['terminal']].map((set) => { const list = menuActions.filter((a) => set.includes(a.id) && !a.hidden); return list.length > 0 && <div key={set[0]} className="tb-set">
+          {list.map((a) => <button key={a.id} className={`tb-btn ${a.id} ${a.on ? 'on' : ''}`} disabled={a.disabled} title={`${a.label}${a.hint ? ` — ${a.hint}` : ''}`} aria-label={a.label} onClick={a.run}><Icon name={a.icon} size={15} />{a.id === 'undo' || a.id === 'redo' ? null : <span className="tb-lbl">{a.short}</span>}</button>)}
+          {set[0] === 'terminal' && <>
+            <button className={`tb-btn aside-toggle ${asideMode === 'shown' ? 'on' : ''}`} title={asideMode === 'shown' ? 'Panel always shown — click to auto-hide it (it then opens when you click a node and closes when you click the empty canvas)' : 'Panel auto-hides — click to keep it always shown'} aria-label="Panel" aria-pressed={asideMode === 'shown'} onClick={toggleAside}><Icon name="sidebar" size={15} /><span className="tb-lbl">Panel</span></button>
+            <button className={`tb-btn settings ${tab === 'settings' ? 'on' : ''}`} title="Project settings" aria-label="Settings" aria-pressed={tab === 'settings'} onClick={() => setTab(tab === 'settings' ? 'video' : 'settings')}><Icon name="settings" size={15} /><span className="tb-lbl">Settings</span></button>
+          </>}
+        </div>; })}
+        {(() => { const a = menuActions.find((x) => x.id === 'render'); return <button className={`primary tb-render ${rendering ? 'busy' : ''}`} style={rendering ? { '--p': fullRender.progress || 0 } : undefined} disabled={a.disabled} title={`${a.label} — ${a.hint}`} onClick={a.run}><Icon name={a.icon} /><span>{a.short}</span></button>; })()}
       </div>, toolSlot)}
       {backendDown && <div className="banner">Backend unreachable — start it with <code>cd backend &amp;&amp; npm start</code>. Retrying…</div>}
       {!project.nodes.some((n) => !isTerminal(n)) && <div className="empty-hint">
         <b>Build your video as a chain of nodes</b>
         <ol><li>Upload a video or audio file in the <a onClick={() => setFilesOpen(true)}><b>+ Files</b></a> button (bottom left)</li><li>Click <b>+ Video node</b>, pick the video and mark a window</li><li>Add more nodes (and transitions) — they are inserted after the selected node, between Start and Finish</li><li>Press <b>Generate video</b></li></ol>
       </div>}
-      <PreviewCtx.Provider value={{ projectId: project.id, previewKey }}><NodeActions.Provider value={actions}><AgentsCtx.Provider value={agentsCtx}><RerouteCtx.Provider value={rrView}><ReactFlow connectionRadius={48} nodes={liveView} edges={liveEdges} edgeTypes={EDGE_TYPES} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1 }} deleteKeyCode={['Backspace', 'Delete']} proOptions={{ hideAttribution: true }}
-        isValidConnection={isValidConnection}
-        onConnectStart={() => document.body.classList.add('rf-connecting')} onConnectEnd={() => document.body.classList.remove('rf-connecting')}
-        onNodeClick={() => { setTab('node'); setCtxMenu(null); }} onPaneClick={() => { setAsidePeek(false); setCtxMenu(null); setRrSel(null); setRrPick(false); }} onEdgeClick={(ev, edge) => { if (rrPick && rrSel) { ev.stopPropagation(); change((p) => ({ ...p, edges: toggleVia(p.edges, edge.id, rrSel) })); } }}
-        onNodeContextMenu={(e, n) => { e.preventDefault(); if (!(project.nodes.filter((x) => x.selected).length > 1 && project.nodes.find((x) => x.id === n.id)?.selected)) selectNode(n.id); /* right-click inside a multi-selection keeps it */ setCtxMenu({ x: e.clientX, y: e.clientY, id: n.id }); }} onPaneContextMenu={(e) => { e.preventDefault(); setCtxMenu(null); }} onMoveStart={() => setCtxMenu(null)}
-        onNodesChange={(cs) => { const c = cs.toArray(); change((p) => { const removed = c.filter((x) => x.type === 'remove').map((x) => x.id); const q = removed.length ? removeWithAttachments(p, removed) : p; return { ...q, nodes: new NodeChangeset(c.filter((x) => x.type !== 'remove')).applyTo(q.nodes) }; }, c.some((x) => !VIEW_ONLY.has(x.type))); }}
-        onEdgesChange={(cs) => { const c = cs.toArray(); change((p) => ({ ...p, edges: new EdgeChangeset(c).applyTo(p.edges) }), c.some((x) => x.type !== 'select')); }}
-        onConnect={(c) => change((p) => retypeVariable({ ...p, edges: addEdge({ ...c, animated: !c.targetHandle }, p.edges) }, c))}>
-        <Background gap={24} /><Controls /><MiniMap pannable zoomable />
-        <Reroutes project={project} view={rrView} change={change} snapshot={() => history.record({ nodes: project.nodes, edges: project.edges, annotations: project.annotations, reroutes: project.reroutes })} sel={rrSel} setSel={setRrSel} pick={rrPick} setPick={setRrPick} titleOf={titleOf} />
-        <Annotations onPlaceReroute={placeReroute} tool={paintTool} setTool={setPaintTool} items={project.annotations || []} onChange={(annotations) => change((p) => ({ ...p, annotations }))} onSelectShape={() => change((p) => ({ ...p, nodes: p.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)) }), false)} />
+      <PreviewCtx.Provider value={previewCtx}><NodeActions.Provider value={actions}><AgentsCtx.Provider value={agentsCtx}><RerouteCtx.Provider value={rrView}><ReactFlow connectionRadius={48} nodes={liveView} edges={liveEdges} edgeTypes={EDGE_TYPES} nodeTypes={nodeTypes} fitView fitViewOptions={FIT_VIEW} deleteKeyCode={DELETE_KEYS} proOptions={PRO}
+        isValidConnection={isValidConnection} {...flow}>
+        <Background gap={24} /><Controls />
+        <CanvasCrab runs={runs} edges={project.edges} ready={runsJson.current !== ''} startId={project.nodes.find((n) => n.type === 'start')?.id} finishId={project.nodes.find((n) => n.type === 'finish')?.id} />
+        <ReroutesM project={shown} view={rrView} change={change} snapshot={draw.snapshot} sel={rrSel} setSel={setRrSel} pick={rrPick} setPick={setRrPick} titleOf={titleOf} />
+        <AnnotationsM onPlaceReroute={placeReroute} tool={paintTool} setTool={setPaintTool} items={project.annotations || NO_SHAPES} onChange={draw.shapes} onSelectShape={draw.selectShape} />
       </ReactFlow></RerouteCtx.Provider></AgentsCtx.Provider></NodeActions.Provider></PreviewCtx.Provider>
-      {runId && termOpen && <RunDrawer project={project} runId={runId} onHide={() => setTermOpen(false)} height={termH} setHeight={setTermH} />}
+      {termOpen && <RunDrawerM project={shown} runId={runId || (runs.find((r) => !r.parent) || runs[0])?.id || null /* none picked: the newest one */} runs={runs} onPick={setRunId} onHide={draw.hideRun} height={termH} setHeight={setTermH} />}
     </div>
-    <aside style={{ width: asideW, display: asideVisible ? undefined : 'none' }}><div className="aside-resize" onPointerDown={startAsideResize} title="Drag to resize" /><AgentsCtx.Provider value={agentsCtx}><FloatEditCtx.Provider value={{ previewKey, setFloating, applyFloat, project }}>
+    <aside style={{ width: asideW, display: asideVisible ? undefined : 'none' }}><div className="aside-resize" onPointerDown={startAsideResize} title="Drag to resize" /><AgentsCtx.Provider value={agentsCtx}><FloatEditCtx.Provider value={floatCtx}>
       <nav className="tabs">
         {[['video', `Video${running ? ' ●' : ''}`], ['node', selected ? `Node · ${nodeTitle(selected)}` : 'Node']].map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
       </nav>
       <div className="aside-body" ref={panelHelpRef}>
-        {tab === 'video' && <VideoPanel {...{ project, runs, save, selectNode, previewKey, updateSettings, appendNodes, setFloating }} onExport={(run) => setRenderDlg({ mode: 'export', run })} openRun={openRun} openRunId={runId} />}
-        {tab === 'node' && <NodePanel key={selected?.id || 'none'} {...{ project, node: selected, update, runs, previews, save, previewKey, selectNode, addAttachment, deleteNode, addSlideChain, addTemplateNode, setFloating, switchNode }} openRun={openRun} openRunId={runId} />}
+        {tab === 'video' && <VideoPanelM project={shown} runs={runs} previewKey={previewKey} save={panel.save} selectNode={panel.selectNode} updateSettings={panel.updateSettings} appendNodes={panel.appendNodes} setFloating={panel.setFloating} onExport={panel.onExport} openRun={openRun} openRunId={runId} />}
+        {tab === 'node' && <NodePanelM key={shownSel?.id || 'none'} {...panel} lists={listsV} project={shown} node={shownSel} runs={runs} previews={previews} previewKey={previewKey} openRun={openRun} openRunId={runId} />}
       </div>
     </FloatEditCtx.Provider></AgentsCtx.Provider></aside>
     {tab === 'settings' && <SettingsPanel project={project} updateSettings={updateSettings} onClose={() => setTabRaw('video')} />}
@@ -692,14 +729,15 @@ function NewProject({ onCreated }) {
     e.preventDefault(); setErr('');
     try { const p = await api.createProject(name.trim()); setOpen(false); setName(''); onCreated(p); } catch (x) { setErr(x.message); }
   };
-  if (!open) return <button onClick={() => setOpen(true)}>+ New project</button>;
-  return (<form className="row" onSubmit={submit}>
-    <input autoFocus placeholder="Project name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)} />
+  if (!open) return <button className="ptab-add" title="Create a project in this group" onClick={() => setOpen(true)}><Icon name="plus" /><span>New project</span></button>;
+  return (<form className="ptab-new" onSubmit={submit}>
+    <input className="ptab-edit" autoFocus placeholder="Project name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)} />
     <button className="primary" disabled={!name.trim()}>Create</button><button type="button" className="ghost" onClick={() => setOpen(false)}>Cancel</button>
     {err && <span className="err">{err}</span>}
   </form>);
 }
 
+const EDGE_LIGHT = pointerLight('.tb-edge');
 export default function App() {
   const [projects, setProjects] = useState(null); const [id, setId] = useState(new URLSearchParams(location.search).get('project')); // no link = the Home page (the address bar keeps ?project= while a project is open, so a reload stays in it)
   const [about, setAbout] = useState(false);
@@ -714,7 +752,8 @@ export default function App() {
   useEffect(() => { try { const u = new URL(location.href); if (id) u.searchParams.set('project', id); else u.searchParams.delete('project'); if (u.href !== location.href) history.replaceState(history.state, '', u); } catch { /* ignore */ } }, [id]);
   const linked = useRef(new URLSearchParams(location.search).get('project')); // a project opened from a link
   // opening a project (URL, tab, duplicate) shows the group it belongs to
-  useEffect(() => { if (!id || !gdata) return; const g = gdata.groups.find((x) => x.projects.includes(id)); const want = g ? g.id : gdata.ungrouped.includes(id) ? NONE : null; if (want && want !== group) setGroup(want); }, [id, gdata]);
+  const shownFor = useRef('');
+  useEffect(() => { if (!id || !gdata) return; const g = gdata.groups.find((x) => x.projects.includes(id)); const want = g ? g.id : gdata.ungrouped.includes(id) ? NONE : null; if (!want || shownFor.current === `${id}|${want}`) return; shownFor.current = `${id}|${want}`; if (want !== group) setGroup(want); }, [id, gdata]); // once per project and place: a reload of the list must not close the group you just opened
   const missing = useCallback(() => { if (linked.current) { toast('Project not found', 'The project in this link does not exist (it was deleted, or the link is from another studio).', 'error'); linked.current = null; } setId(null); load(); }, []);
   const [current, setCurrent] = useState(null); const [reload, setReload] = useState(0);
   const [reloadFor, setReloadFor] = useState(null); // the project reloaded in place (rename, menu action): not opened again, so no Startup Trigger
@@ -726,11 +765,12 @@ export default function App() {
   const tabs = tabIds.map((pid) => byId[pid]).filter(Boolean);
   const place = async (pid, after) => { if (activeGroup !== NONE) await api.assignProject(pid, activeGroup, after).catch(() => {}); await load(); };
   return (<div className="app">
-    {id && <header><button className={`home-btn ${id ? '' : 'on'}`} onClick={() => setId(null)} title="Home: all your projects" aria-label="Home" aria-current={id ? undefined : 'page'}><Icon name="home" /><span>Home</span></button><span className="home-sep" aria-hidden="true" />
-      <button className="brand" onClick={() => setAbout(true)} title="What is SceneClaw Studio? Click for a short animated tour" aria-label="About SceneClaw Studio"><img src="/logo.svg" alt="" width="26" height="26" /><span className="brand-text">SceneClaw <em>Studio</em></span></button>
-      {id && <GroupPicker data={gdata} active={activeGroup} setActive={setGroup} projectId={id} onChanged={load} onImported={(r) => r.projects[0] && setId(r.projects[0].id)} />}
-      <span className="grow" /><span ref={setToolSlot} className="tool-slot" /><NotifyToggle /></header>} {/* Home has no top bar: its own title carries the brand, the bell sits in its hero */}
-    {id && <ProjectTabs projects={tabs} activeId={id} onSelect={setId} onRename={async (pid, name) => { await api.saveProject(pid, { name }); await load(); if (pid === id) reloadOpen(); toast('Project renamed', name); }} more={(p) => <ProjectMenu project={p} onChanged={(pid) => { load(); if (pid === id) reloadOpen(); }} onDeleted={(pid) => { if (pid === id) setId(null); load(); }} onOpen={async (pid) => { await place(pid, id); setId(pid); }} />} after={<NewProject onCreated={async (p) => { await place(p.id); setId(p.id); }} />} />}
+    {id && <div className="tbar" {...EDGE_LIGHT}><i className="tb-edge" aria-hidden="true" />
+      <header><button className="brand" onClick={() => setId(null)} title="Back to all your projects" aria-label="Home: all your projects"><span className="brand-back" aria-hidden="true"><Icon name="chevron" size={14} /><Icon name="home" size={16} /></span><HeaderCrab size={34} /><span className="brand-text">SceneClaw</span></button>
+        <GroupPicker data={gdata} active={activeGroup} setActive={setGroup} projectId={id} onChanged={load} onImported={(r) => r.projects[0] && setId(r.projects[0].id)} />
+        <span className="grow" /><span ref={setToolSlot} className="tool-slot" /><span className="tb-end"><NotifyToggle /></span></header>
+      <ProjectTabs projects={tabs} activeId={id} onSelect={setId} onRename={async (pid, name) => { await api.saveProject(pid, { name }); await load(); if (pid === id) reloadOpen(); toast('Project renamed', name); }} more={(p) => <ProjectMenu project={p} onChanged={(pid) => { load(); if (pid === id) reloadOpen(); }} onDeleted={(pid) => { if (pid === id) setId(null); load(); }} onOpen={async (pid) => { await place(pid, id); setId(pid); }} />} after={<NewProject onCreated={async (p) => { await place(p.id); setId(p.id); }} />} />
+    </div>} {/* Home has no top bar: its own title carries the brand, the bell sits in its hero */}
     <Toasts />
     {about && <Suspense fallback={null}><AboutStudio onClose={() => setAbout(false)} /></Suspense>}
     {id ? <ReactFlowProvider key={`${id}|${reload}`}><Editor projectId={id} onMissing={missing} onProject={setCurrent} toolSlot={toolSlot} reopened={reloadFor === id} /></ReactFlowProvider>

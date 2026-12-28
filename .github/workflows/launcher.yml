@@ -1,0 +1,96 @@
+name: Launcher release
+
+# Builds the desktop launcher (desktop/build.sh) on Linux, Windows and Mac.
+#   A version tag, for example v1.2.0, publishes a GitHub release with all installers. The tag is the version.
+#   "Run workflow" in the Actions tab only builds: the installers are then at the bottom of that run's page.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-${{ github.ref }}
+
+jobs:
+  build:
+    name: ${{ matrix.make }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { make: linux, os: ubuntu-24.04 }
+          - { make: win, os: windows-2025 }
+          - { make: mac, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Test, build, and start the finished program once
+        env:
+          MAKE: ${{ matrix.make }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: ./build.sh "$MAKE" --yes --try ${VERSION:+--version "$VERSION"}
+
+      - name: Everything the build printed
+        if: failure()
+        run: cat release/build.log || true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-${{ matrix.make }}
+          if-no-files-found: error
+          path: |
+            desktop/release/SceneClaw-*.AppImage
+            desktop/release/SceneClaw-*.deb
+            desktop/release/SceneClaw-*.rpm
+            desktop/release/SceneClaw-*.exe
+            desktop/release/SceneClaw-*.dmg
+
+  release:
+    # Only when all three systems worked, so a release is never half complete
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: launcher-*
+          merge-multiple: true
+          path: files
+
+      - name: Checksums
+        working-directory: files
+        run: sha256sum SceneClaw-* | tee SHA256SUMS.txt
+
+      - name: Publish
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" files/* --clobber
+          else
+            pre=""; case "$TAG" in *-*) pre="--prerelease" ;; esac
+            gh release create "$TAG" files/* --verify-tag --title "SceneClaw $TAG" --notes-file desktop/release-notes.md --generate-notes $pre
+          fi

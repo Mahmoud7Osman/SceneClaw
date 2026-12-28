@@ -1,6 +1,7 @@
 // Data behind the Home page. Nothing here is new on the server: every number comes from what the studio already exposes
 // (GET /api/projects/:id, /previews, /runs) and is summarised in the browser. Projects are fetched in the background, a few at a time,
 // most recently edited first, and kept in a small cache so coming back to Home is instant (it refreshes quietly).
+import { webIO } from './graph.js';
 import { useSyncExternalStore } from 'react';
 import { api, runsApi } from './api.js';
 import { isTool } from './graph.js';
@@ -29,11 +30,11 @@ function websOf(project) {
   const edges = Array.isArray(project?.edges) ? project.edges : [];
   return (project?.nodes || []).filter((n) => n?.type === 'webapp' && n.id).map((n) => {
     const d = n.data || {}; const nm = (x, fb) => String(x?.name || '').trim() || fb;
-    const ins = (Array.isArray(d.inputs) ? d.inputs : []).filter((i) => i?.id).map((i) => {
+    const ins = webIO(d).inputs.map((i) => {
       const w = edges.filter((e) => e.source === n.id && e.sourceHandle === `out:${i.id}`);
       return { name: nm(i, 'Input'), kind: !w.length ? 'none' : w.some((e) => isTrigger(e.targetHandle)) ? 'button' : 'field' };
     });
-    const outs = (Array.isArray(d.outputs) ? d.outputs : []).filter((o) => o?.id && edges.some((e) => e.target === n.id && e.targetHandle === `show:${o.id}`)).map((o) => nm(o, 'Output'));
+    const outs = webIO(d).outputs.filter((o) => edges.some((e) => e.target === n.id && e.targetHandle === `show:${o.id}`)).map((o) => nm(o, 'Output'));
     return {
       id: n.id, appName: String(d.appName || '').trim(), description: String(d.description || '').trim(), on: d.enabled !== false, improve: d.improve !== false,
       buttons: ins.filter((i) => i.kind === 'button').map((i) => i.name), fields: ins.filter((i) => i.kind === 'field').map((i) => i.name), shows: outs,
@@ -95,7 +96,7 @@ export const forgetDetails = (id) => { cache.delete(id); emit(); };
 
 // ---- small helpers ----
 export const hashOf = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
-export const hueOf = (name) => 232 + (hashOf(String(name)) % 118); // blue → violet → magenta: every project gets its own tint, none clashes with the app
+export const hueOf = (name) => 348 + (hashOf(String(name)) % 29); // crimson → the logo's red → ember (348 to 376 = 16): every project gets its own tint, none clashes with the app
 
 const UNITS = [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]];
 const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' }) : null;

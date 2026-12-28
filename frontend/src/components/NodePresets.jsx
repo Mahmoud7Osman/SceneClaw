@@ -5,10 +5,11 @@ import { api } from '../lib/api.js';
 import { toast } from '../lib/notify.jsx';
 import { nodeTitle } from '../lib/graph.js';
 import './node-presets.css';
+import { ask, askText } from '../lib/ask.jsx';
 
 // Node presets: a node you configured (settings only, never media) saved in Global, reusable in any project, shareable as .json or .zip.
 const size = (b) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b > 0 ? `${Math.max(1, Math.ceil(b / 1e3))} kB` : '');
-const TYPE_LABEL = { screencast: 'Screencast Scripting Agent', wpm: 'WPM Calculator', vdesktop: 'Virtual Desktop Agent', actionsync: 'Action Sync', transmod: 'Transcript One-Way Modulator', outwebhook: 'Outgoing Webhook', shellcmd: 'Run Shell Command', delay: 'Delay', startup: 'Startup Trigger', variable: 'Variable', compare: 'Comparison Operator', arithmetic: 'Arithmetic Operator', randomnumber: 'Random Number', setvalue: 'Set Value', inwebhook: 'Incoming Webhook', scriptwriter: 'Script Writer Agent', agentnode: 'Agent', voicebox: 'VoiceBox', transcribe: 'Transcribe', research: 'Research Agent', autocut: 'Autocut Agent', webcontext: 'Web Context Agent', pptx: 'Presentation Parser', pptemplate: 'Presentation as Template', templategen: 'Template Generator Agent', glbmaker: 'GLB Agent', mediasplit: 'Media Splitter', transcriptsplit: 'Transcript Splitter Agent', mcpserver: 'MCP Server', mcptool: 'MCP Tool', recorder: 'Recorder', video: 'Video node', transition: 'Transition node', media: 'Media', transcript: 'Transcript', prompt: 'Prompt', context: 'Context', examples: 'Examples', assets: 'Assets', skill: 'Skill', music: 'Background Track', sfx: 'Sound Pack', brand: 'Brand', template: 'Template', filter: 'Filter' };
+const TYPE_LABEL = { planner: 'Action Planner Agent', slidegen: 'Slide Generation Agent', screencast: 'Screencast Scripting Agent', wpm: 'WPM Calculator', vdesktop: 'Virtual Desktop Agent', actionsync: 'Action Sync', transmod: 'Transcript One-Way Modulator', outwebhook: 'Outgoing Webhook', shellcmd: 'Run Shell Command', delay: 'Delay', startup: 'Startup Trigger', variable: 'Variable', compare: 'Comparison Operator', arithmetic: 'Arithmetic Operator', randomnumber: 'Random Number', setvalue: 'Set Value', inwebhook: 'Incoming Webhook', scriptwriter: 'Script Writer Agent', agentnode: 'Agent', voicebox: 'VoiceBox', voiceboxpatch: 'VoiceBox (delay-patch)', transcribe: 'Transcribe', research: 'Research Agent', autocut: 'Autocut Agent', webcontext: 'Web Context Agent', pptx: 'Presentation Parser', pptemplate: 'Presentation as Template', templategen: 'Template Generator Agent', glbmaker: 'GLB Agent', mediasplit: 'Media Splitter', transcriptsplit: 'Transcript Splitter Agent', mcpserver: 'MCP Server', mcptool: 'MCP Tool', recorder: 'Recorder', video: 'Video node', transition: 'Transition node', media: 'Media', transcript: 'Transcript', prompt: 'Prompt', context: 'Context', examples: 'Examples', assets: 'Assets', skill: 'Skill', music: 'Background Track', sfx: 'Sound Pack', brand: 'Brand', template: 'Template', filter: 'Filter' };
 export const presetTypeLabel = (t) => (t === 'group' ? 'Node group' : TYPE_LABEL[t] || t);
 // the second line of a saved node: its kind, how many nodes a group has, how many files it points at
 export const presetHint = (p) => `${presetTypeLabel(p.type)}${p.type === 'group' ? ` · ${p.data?.nodes?.length || 0} nodes` : ''}${p.files?.length ? ` · uses ${p.files.length} file${p.files.length === 1 ? '' : 's'}` : ''}`;
@@ -67,7 +68,7 @@ export const selectedGroup = (project) => {
   return { nodes: sel.map((n) => ({ id: n.id, type: n.type, position: n.position, data: n.data })), edges: project.edges.filter((e) => ids.has(e.source) && ids.has(e.target)) };
 };
 export async function saveGroupPreset(project, group) {
-  const name = prompt('Name this node group', `Group of ${group.nodes.length} nodes`); if (name === null) return;
+  const name = await askText('Save these nodes to Global', { label: 'Name of the group', value: `Group of ${group.nodes.length} nodes`, empty: true }); if (name === null) return;
   try {
     const p = await api.savePreset(project.id, { group, name: name.trim() || undefined });
     toast('Group saved to Global', `“${p.name}” · ${p.data.nodes.length} nodes, ${p.data.edges.length} wire${p.data.edges.length === 1 ? '' : 's'}${p.files.length ? ` · ${p.files.length} file reference${p.files.length === 1 ? '' : 's'} (the files themselves are not saved)` : ''} — find it in Nodes → Global Nodes.`);
@@ -85,8 +86,8 @@ export function PresetPicker({ projectId, onAdd, onAddClip, onAddTemplate, onClo
     ...data.clips.filter((c) => !c.template).map((c) => ({ key: `c${c.id}`, kind: 'clip', raw: c, name: c.name, sub: `SceneClaw clip · ${c.type} · ${c.durationSec}s`, icon: 'film', add: () => onAddClip?.(c) })),
     ...data.clips.filter((c) => c.template).map((c) => ({ key: `t${c.id}`, kind: 'clip', raw: c, name: c.name, sub: c.static ? 'Saved template · static' : `Saved template · ${c.durationSec}s`, icon: 'puzzle', add: () => onAddTemplate?.(c) })),
   ] : [];
-  const rename = async (it) => { const n = prompt('Rename', it.raw.name); if (n && n.trim()) { try { await (it.kind === 'preset' ? api.renamePreset(it.raw.id, n.trim()) : api.renameClip(it.raw.id, n.trim())); load(); } catch (e) { toast('Could not rename', e.message, 'error'); } } };
-  const del = async (it) => { if (!confirm(`Delete “${it.name}” from Global? Nodes already added from it are not affected.`)) return; try { await (it.kind === 'preset' ? api.deletePreset(it.raw.id) : api.deleteClip(it.raw.id)); toast('Deleted', it.name); load(); } catch (e) { toast('Could not delete', e.message, 'error'); } };
+  const rename = async (it) => { const n = await askText('Rename', { value: it.raw.name, ok: 'Rename' }); if (n && n.trim()) { try { await (it.kind === 'preset' ? api.renamePreset(it.raw.id, n.trim()) : api.renameClip(it.raw.id, n.trim())); load(); } catch (e) { toast('Could not rename', e.message, 'error'); } } };
+  const del = async (it) => { if (!(await ask(`Delete “${it.name}” from Global?`, { text: 'Nodes already added from it are not affected.', ok: 'Delete', danger: true }))) return; try { await (it.kind === 'preset' ? api.deletePreset(it.raw.id) : api.deleteClip(it.raw.id)); toast('Deleted', it.name); load(); } catch (e) { toast('Could not delete', e.message, 'error'); } };
   const doImport = async (file) => {
     if (!file) return; setBusy(true);
     try {

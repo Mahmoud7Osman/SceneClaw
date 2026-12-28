@@ -11,7 +11,7 @@ import { safeJoin } from '../fsx.js';
 import { listTools, runTool } from '../tools.js';
 import { wordsToSrt, wordsJsonToSrt, srtToWords } from '../wordsSrt.js';
 import { run, videoEncoder } from '../vdesktop/desktop.js';
-import { freezes, segments, planSync, renderVideo, durationOf, mux } from '../vdesktop/edit.js';
+import { freezes, settleActions, segments, planSync, renderVideo, durationOf, mux } from '../vdesktop/edit.js';
 import { parseActions, cuesOf, clock } from '../vdesktop/actions.js';
 
 // the nodes wired to its input ports
@@ -85,11 +85,12 @@ export default async function actionSyncExecutor({ projectId, meta, params, emit
     if (late.length) throw new Error(`The action list does not belong to this recording: it has actions after its end (${clock(late[0].at)} in a ${duration.toFixed(1)}s video).`);
 
     emit({ type: 'phase', phase: 'syncing' });
-    const { cues, missed } = cuesOf(actions, words);
+    const { cues, ends, missed } = cuesOf(actions, words);
     for (const a of missed) emit({ type: 'log', text: `Not heard in the speech: “${a.say}” (${a.text}): that action just follows the one before it.` });
     if (!cues.size) throw new Error('None of the actions’ words are said in this speech: is it the speech of the script that was recorded?');
-    const plan = planSync({ segs: segments(actions, await freezes(take), duration), cues, audioDur });
-    const [used, held] = plan.atoms.reduce(([u, h], a) => [u + a.e - a.s, h + a.hold], [0, 0]);
+    await settleActions(take, actions);
+    const plan = planSync({ segs: segments(actions, await freezes(take), duration, [], { tail: 30, head: 2 }), cues, ends, audioDur }); // what moved after an action is shown when the speech has time for it
+    const [used, held] = plan.atoms.reduce(([u, h], a) => [u + a.e - a.s, h + a.hold], [0, 0]); // used = seconds of the take that are in
     emit({ type: 'log', text: `Speech ${audioDur.toFixed(1)}s (kept as it is) → video ${plan.total.toFixed(1)}s. Recording ${duration.toFixed(1)}s: ${Math.max(0, duration - used).toFixed(1)}s cut out, ${held.toFixed(1)}s held still.` });
     const video = await renderVideo(take, plan.atoms, work);
     if (signal?.aborted) throw new Error('cancelled');

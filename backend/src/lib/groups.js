@@ -5,6 +5,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { readJson, writeJson, slug } from './fsx.js';
 import { listProjects } from './storage.js';
+import { pruneGroupDetails } from './details.js';
 
 const file = () => path.join(config.home, 'group_config.json');
 const bad = (m) => Object.assign(new Error(m), { status: 400 });
@@ -33,7 +34,7 @@ function save(c) { writeJson(file(), { version: 1, groups: c.groups }); }
 export function writeGroups(body) {
   if (!Array.isArray(body?.groups)) throw bad('groups array required');
   const out = clean(body, new Set(listProjects().map((p) => p.id)));
-  save(out); return out;
+  save(out); pruneGroupDetails(out.groups.map((g) => g.id)); return out;
 }
 
 // Move a project into a group (null = ungrouped), placed after `after` (a project id) or at the end.

@@ -3,17 +3,20 @@ import Icon from '../Icon.jsx';
 import Modal from '../Modal.jsx';
 import { api, mediaUrl } from '../../lib/api.js';
 import { OPT_PREFIX } from '../../lib/graph.js';
+import { DELAY_TAG, delaysIn } from '../../lib/delays.js';
 
 // The VoiceBox tool node: speaks the script on its Script input (a Variable fed by a Script Writer, a webhook field or an MCP parameter)
 // or the one typed here, and imports the audio into the project files. All settings live in the node (saved with the project).
+// Also the panel of VoiceBox (delay-patch): the same plus <delay …> tags; it always imports, because the pieces are joined on this computer.
 export default function VoiceBoxSection({ project, node, update, runs, startRun, openRun }) {
-  const d = node.data || {};
+  const d = node.data || {}; const patched = node.type === 'voiceboxpatch'; const kind = patched ? 'voiceboxpatch' : 'speech';
+  const importing = patched || d.import !== false;
   const [vb, setVb] = useState(null); const [err, setErr] = useState('');
   const loadVb = () => api.voiceboxProfiles().then(setVb).catch((e) => setVb({ ok: false, error: e.message, profiles: [] }));
   useEffect(() => { loadVb(); }, []);
   const mine = (runs || []).filter((r) => r.node === node.id);
-  const speaking = mine.some((r) => r.kind === 'speech' && r.status === 'running');
-  const lastSpeech = mine.find((r) => r.kind === 'speech');
+  const speaking = mine.some((r) => r.kind === kind && r.status === 'running');
+  const lastSpeech = mine.find((r) => r.kind === kind);
   useEffect(() => { if (lastSpeech?.status === 'done' && lastSpeech.audio && d.audio !== lastSpeech.audio) update({ audio: lastSpeech.audio }); }, [lastSpeech?.id, lastSpeech?.status]);
   const [freeing, setFreeing] = useState(false); const [gpuMsg, setGpuMsg] = useState('');
   const freeGpu = async () => {
@@ -28,7 +31,8 @@ export default function VoiceBoxSection({ project, node, update, runs, startRun,
   const reloadPresets = () => api.speechInstructions(project.id).then((r) => setPresets(r.items || []));
   const savePreset = async () => { setPErr(''); try { await api.saveSpeechInstruction({ project: project.id, name: pName, text: d.instruct || '', global: pGlobal }); setPName(''); await reloadPresets(); } catch (e) { setPErr(e.message); } };
   const delPreset = async (x) => { setPErr(''); try { await api.deleteSpeechInstruction({ project: project.id, name: x.name, scope: x.scope }); await reloadPresets(); } catch (e) { setPErr(e.message); } };
-  const script = d.script || ''; const words = script.trim() ? script.trim().split(/\s+/).length : 0;
+  const script = d.script || ''; const said = (patched ? script.replace(DELAY_TAG, ' ') : script).trim(); const words = said ? said.split(/\s+/).length : 0;
+  const delays = patched ? delaysIn(script) : null;
   // the Script input: what is wired to it (its value lands in data.script; typing here would be overwritten, so it is read-only then)
   const feed = project.edges.find((e) => e.target === node.id && e.targetHandle === `${OPT_PREFIX}script`);
   const feeder = feed && project.nodes.find((n) => n.id === feed.source);
@@ -36,12 +40,14 @@ export default function VoiceBoxSection({ project, node, update, runs, startRun,
 
   return (<>
     <div className="grp">
+      {patched && <div className="muted small">VoiceBox <b>with delays</b>: write <code>&lt;delay 5s&gt;</code> or <code>&lt;delay 1m&gt;</code> in the script and exactly that much silence is put there. VoiceBox never sees those tags: the script is spoken in pieces and joined on this computer.</div>}
       <div className="grp-t"><span>1</span> Script</div>
       <div className="muted small">{feeder
         ? <>From its <b>Script</b> input: {feeder.data?.title || feeder.type}{writer ? <> (written by {writer.data?.title || 'Script Writer'})</> : null}.</>
         : <>Wire a Script Writer’s Variable (give) to the <b>Script</b> input on the left, or type the script here.</>}</div>
       <div className="field"><label><span>Script</span>{words ? <em className="count">{words} words</em> : null}</label>
-        <textarea rows={8} value={script} readOnly={!!feeder} placeholder={feeder ? 'Waiting for the script…' : 'Type or paste the narration to speak…'} onChange={(e) => update({ script: e.target.value })} /></div>
+        <textarea rows={8} value={script} readOnly={!!feeder} placeholder={feeder ? 'Waiting for the script…' : 'Type or paste the narration to speak…'} onChange={(e) => update({ script: e.target.value })} />
+        {delays && (delays.bad ? <span className="whx-bad">“{delays.bad}” is not a delay tag: write <code>&lt;delay 5s&gt;</code> or <code>&lt;delay 1m&gt;</code> (less than an hour).</span> : delays.count > 0 && <span className="fhelp">{delays.count} delay tag{delays.count === 1 ? '' : 's'} · {delays.seconds}s of silence, on top of the speech.</span>)}</div>
     </div>
 
     <div className="grp">
@@ -52,17 +58,17 @@ export default function VoiceBoxSection({ project, node, update, runs, startRun,
         <select value={d.profile || ''} onChange={(e) => update({ profile: e.target.value })} title="Voicebox voice profile" disabled={!vb?.ok}>
           <option value="">Default voice</option>{(vb?.profiles || []).map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
           {d.profile && !(vb?.profiles || []).some((p) => p.name === d.profile) && <option value={d.profile}>{d.profile}{vb?.ok ? ' (not in Voicebox)' : ''}</option>}{/* the saved voice is what gets sent: show it even while Voicebox is down */}</select>
-        <button className="accent2 grow" disabled={!script.trim() || speaking} onClick={() => go({ kind: 'speech', node: node.id, profile: d.profile || '', importAudio: d.import !== false, instruct: isCustom ? (d.instruct || '').trim() : '', unloadAfter: d.unloadAfter !== false, deleteAfter: d.deleteAfter !== false && d.import !== false, fileName: (d.mediaName || '').trim(), text: script.trim() })}>{speaking ? 'Speaking…' : <><Icon name="volume" /> Generate speech</>}</button>
+        <button className="accent2 grow" disabled={!said || speaking || !!delays?.bad} onClick={() => go({ kind, node: node.id, profile: d.profile || '', importAudio: importing, instruct: isCustom ? (d.instruct || '').trim() : '', unloadAfter: d.unloadAfter !== false, deleteAfter: d.deleteAfter !== false && importing, fileName: (d.mediaName || '').trim(), text: script.trim() })}>{speaking ? 'Speaking…' : <><Icon name="volume" /> Generate speech</>}</button>
       </div>
       {isCustom && <div className="field"><label>Tone / emotion <em className="count">Qwen CustomVoice</em></label>
         <input value={d.instruct || ''} maxLength={500} placeholder="e.g. warm and excited, speaking slowly (empty = neutral)" onChange={(e) => update({ instruct: e.target.value })} title="Style instruction sent to Qwen CustomVoice. Only used with CustomVoice voices." />
         <button className="mini" onClick={openPresets}><Icon name="pen" /> Saved Speech Instructions</button></div>}
-      <label className="check"><input type="checkbox" checked={d.import !== false} onChange={(e) => update({ import: e.target.checked })} /> Import the audio into project files (Files → Media)</label>
+      {!patched && <label className="check"><input type="checkbox" checked={d.import !== false} onChange={(e) => update({ import: e.target.checked })} /> Import the audio into project files (Files → Media)</label>}
     </div>
 
     <div className="grp">
       <div className="grp-t">GPU memory</div>
-      <label className="check" title="After the audio is downloaded into the project, remove it from Voicebox's own storage (History). Needs 'import' on; nothing is deleted if the download fails."><input type="checkbox" disabled={d.import === false} checked={d.deleteAfter !== false && d.import !== false} onChange={(e) => update({ deleteAfter: e.target.checked })} /> Delete from Voicebox storage once downloaded</label>
+      <label className="check" title="After the audio is downloaded into the project, remove it from Voicebox's own storage (History). Needs 'import' on; nothing is deleted if the download fails."><input type="checkbox" disabled={!importing} checked={d.deleteAfter !== false && importing} onChange={(e) => update({ deleteAfter: e.target.checked })} /> Delete from Voicebox storage once downloaded</label>
       <label className="check" title="Voicebox keeps its model in GPU memory until told otherwise, which makes transcription and other GPU tools fall back to the slow CPU. It reloads automatically (a few seconds) on the next speech."><input type="checkbox" checked={d.unloadAfter !== false} onChange={(e) => update({ unloadAfter: e.target.checked })} /> Free GPU memory after speaking (unload the model)</label>
       <div className="row"><button className="mini" disabled={freeing} onClick={freeGpu}>{freeing ? 'Unloading…' : <><Icon name="refresh" /> Free GPU memory now</>}</button>{gpuMsg && <span className="muted small">{gpuMsg}</span>}</div>
     </div>

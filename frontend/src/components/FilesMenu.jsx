@@ -19,8 +19,7 @@ export default function FilesMenu({ open, setOpen, ...panel }) {
       onDrop={(e) => { if (!hasFiles(e)) return; e.preventDefault(); setOver(false); setIncoming({ files: [...e.dataTransfer.files], n: Date.now() }); setOpen(true); }}><Icon name="folder" size={16} /> Files</button>
     {open && createPortal(<div className="fe-overlay" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
       <div className="fe-window" role="dialog" aria-label="Project files">
-        <div className="fe-titlebar"><Icon name="folder" size={16} /><b>Files</b><span className="grow" /><button className="ghost fe-close" title="Close (Esc)" onClick={() => setOpen(false)}><Icon name="x" size={14} /></button></div>
-        <FilesPanel {...panel} incoming={incoming} />
+        <FilesPanel {...panel} incoming={incoming} onClose={() => setOpen(false)} />
       </div>
     </div>, document.body)}
   </div>);

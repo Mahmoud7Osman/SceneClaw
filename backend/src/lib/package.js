@@ -1,10 +1,13 @@
-// Share a project or a whole group as one ZIP, and bring such a ZIP into this SceneClaw.
+// Share a project or a whole group as one file (.sceneclaw: an ordinary ZIP with its own ending), and bring such a file into this SceneClaw.
+// Older shares end in .zip and import the same way: the content is checked, not the name.
+//   details.json                    what the receiver is shown first: copyright, license, terms (lib/details.js); only when something was filled in
 //   sceneclaw-package.json          { format, version, kind: 'project' | 'group', name, projects: [{ id, name }] }
 //   projects/<id>/...               the project folder (project.json, videos, transcripts, assets, examples, skills, outputs, src, .history)
 //   global/...                      the Global files the projects point at ("global/logo.png"), so the references keep working
 //   clips/<clipId>/...              the SceneClaw clips the projects use (Template nodes from a clip, clip nodes: data.clipId), with their assets
 // Left out (like "Duplicate"): run logs, rendered videos, node previews, node_modules and the public/ symlinks. Tokens (webhook / MCP) live outside
 // the project folder, so they never travel: the importer gets fresh ones.
+// password (optional): every entry is encrypted (AES-256, lib/zipio.js), except details.json unless `hideDetails` is on.
 // Options (the Share dialog's toggle switches, all on by default): which kinds of content travel. Nodes, settings, scenes and code always do.
 //   videos / transcripts / assets / examples / outputs (generated notes and frames) / history / globals (Global files) / clips (SceneClaw clips)
 //   missing: 'empty' (default when something is left out) clears every node setting that points at a file that does NOT travel, so the nodes arrive
@@ -19,18 +22,21 @@ import { projectDir, getProject, listProjects, uniqueId } from './storage.js';
 import { readGroups, writeGroups } from './groups.js';
 import { scaffoldRemotion } from './remotion-scaffold.js';
 import { clipsDir } from './clips.js';
-import { writeZip, extractZip, safeEntry } from './zipio.js';
+import { writeZip, extractZip, safeEntry, listZip, readEntry } from './zipio.js';
+import { DETAILS_FILE, packageDetails, parsePackageDetails, needsAccept, needsSign, storeReceived, isEmpty } from './details.js';
+import { sha256, hashFile, noteShared } from './signature.js';
 import { fileRefs, stripRefs, PROSE } from './presets.js';
 
 export const FORMAT = 'sceneclaw-package';
-const bad = (m, status = 400) => Object.assign(new Error(m), { status });
+export const EXT = '.sceneclaw';
+const bad = (m, status = 400, code) => Object.assign(new Error(m), { status, code });
 const TMP = () => path.join(os.tmpdir(), 'sceneclaw-packages');
 const downloads = new Map(); // token -> { file, filename, dir }
 
 // Same exclusions as duplicateProject (paths relative to the project folder, "/" separated).
 const skip = (rel) => {
   const top = rel.split('/')[0];
-  return ['.runs', 'node_modules', 'public', '.fired.json'].includes(top) || /^outputs\/(\.?(render|master)-.*\.(mp4|webm|gif|mp3|m4a)|previews)/.test(rel) || /\.(part|tmp)$/.test(rel) || /\.before-attachment-nodes$/.test(rel);
+  return ['.runs', 'node_modules', 'public', '.fired.json', DETAILS_FILE].includes(top) || /* details.json: written at the top of the file instead */ /^outputs\/(\.?(render|master)-.*\.(mp4|webm|gif|mp3|m4a)|previews)/.test(rel) || /\.(part|tmp)$/.test(rel) || /\.before-attachment-nodes$/.test(rel);
 };
 // The content kinds the Share dialog can leave out. Each project file belongs to one (or to "core": project.json, code, skills, always shared).
 export const CATS = ['videos', 'transcripts', 'assets', 'examples', 'outputs', 'history', 'globals', 'clips'];
@@ -130,7 +136,8 @@ export function describe(scope, rawOpts = {}) {
 }
 
 export async function buildExport(scope, rawOpts = {}) {
-  const d = describe(scope, rawOpts);
+  const d = describe(scope, rawOpts); const password = typeof rawOpts.password === 'string' ? rawOpts.password : '';
+  if (password.length > 200) throw bad('This password is too long (200 characters at most).');
   const dir = path.join(TMP(), crypto.randomBytes(6).toString('hex')); ensureDir(dir);
   try {
     const entries = [...d.entries]; let cleared = 0;
@@ -144,34 +151,65 @@ export async function buildExport(scope, rawOpts = {}) {
     const manifest = path.join(dir, `${FORMAT}.json`);
     const options = { ...d.opts, left: CATS.filter((c) => !d.opts[c]) };
     fs.writeFileSync(manifest, JSON.stringify({ format: FORMAT, version: 1, kind: d.kind, name: d.name, createdAt: new Date().toISOString(), projects: d.projects, options }, null, 2));
-    const filename = `${slug(d.name).slice(0, 50) || 'sceneclaw'}-${d.kind}${options.left.length ? '-lite' : ''}.zip`; const file = path.join(dir, filename);
-    await writeZip(file, [{ name: `${FORMAT}.json`, file: manifest, size: fs.statSync(manifest).size }, ...entries]);
+    const filename = `${slug(d.name).slice(0, 50) || 'sceneclaw'}-${d.kind}${options.left.length ? '-lite' : ''}${EXT}`; const file = path.join(dir, filename);
+    const head = [{ name: `${FORMAT}.json`, file: manifest, size: fs.statSync(manifest).size }];
+    const details = packageDetails(scope, d.name, d.projects); let terms = '';
+    if (details) { const f = path.join(dir, DETAILS_FILE); fs.writeFileSync(f, JSON.stringify(details, null, 2)); head.unshift({ name: DETAILS_FILE, file: f, size: fs.statSync(f).size, open: needsSign(details) /* read and signed before the password is known */ || !off(rawOpts.detailsFirst) }); terms = sha256(fs.readFileSync(f)); }
+    await writeZip(file, [...head, ...entries], { password: password || undefined });
+    const signature = needsSign(details) ? noteShared({ sha256: await hashFile(file), terms, file: filename, size: fs.statSync(file).size, kind: d.kind, name: d.name, details }).code : undefined; // so a signed PDF can be recognized later
     const token = crypto.randomBytes(12).toString('hex'); downloads.set(token, { file, filename, dir });
     setTimeout(() => { downloads.delete(token); fs.rmSync(dir, { recursive: true, force: true }); }, 30 * 60 * 1000).unref();
-    return { token, filename, kind: d.kind, name: d.name, projects: d.projects.length, files: entries.length, globals: d.globals, clips: d.clips, cleared, left: options.left, size: fs.statSync(file).size };
+    return { token, filename, signature, protected: !!password, details: !!details, kind: d.kind, name: d.name, projects: d.projects.length, files: entries.length, globals: d.globals, clips: d.clips, cleared, left: options.left, size: fs.statSync(file).size };
   } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
 }
 export const takeDownload = (token) => downloads.get(token);
 export const releaseDownload = (token) => { const d = downloads.get(token); if (d) { downloads.delete(token); setTimeout(() => fs.rmSync(d.dir, { recursive: true, force: true }), 5000).unref(); } };
+// An uploaded file that waits for its password / the accepted terms: token -> { file, name, sha256, timer }. Forgotten after 30 minutes without use.
+const uploads = new Map();
+const dropUpload = (token) => { const u = uploads.get(token); if (!u) return; clearTimeout(u.timer); uploads.delete(token); fs.rmSync(u.file, { force: true }); };
+const touchUpload = (token, u) => { clearTimeout(u.timer); u.timer = setTimeout(() => (u.busy ? touchUpload(token, u) : dropUpload(token)), 30 * 60 * 1000); u.timer.unref(); };
+export const keepUpload = (file, name, sha) => { const token = crypto.randomBytes(12).toString('hex'); const u = { file, name, sha256: sha }; uploads.set(token, u); touchUpload(token, u); return token; };
+export const getUpload = (token) => { const u = uploads.get(token); if (!u) throw bad('This upload expired. Pick the file again.', 410, 'EXPIRED'); touchUpload(token, u); return u; };
+export { dropUpload };
 export const newUploadTmp = () => { ensureDir(TMP()); return path.join(TMP(), `up-${crypto.randomBytes(6).toString('hex')}`); };
 
 // ---- import ------------------------------------------------------------------------------------------------------------------------------
 // Extract inside the data home (same disk: projects are moved with a rename, however large) into a hidden folder that listProjects ignores.
-export async function importPackage(zip, { intoGroup } = {}) {
-  const head = Buffer.alloc(2); const fd = fs.openSync(zip, 'r'); try { fs.readSync(fd, head, 0, 2, 0); } finally { fs.closeSync(fd); }
-  if (head.toString() !== 'PK') throw bad('This is not a ZIP file.');
+const zipError = (e) => (e.code === 'PASSWORD' ? bad('This file is protected with a password.', 403, 'PASSWORD') : e.code === 'PASSWORD_WRONG' ? bad(e.message === 'wrong password' ? 'Wrong password.' : 'Wrong password, or the file is damaged.', 403, 'PASSWORD_WRONG') : bad(`Could not read the file: ${e.message}`));
+const checkZip = (file) => { const head = Buffer.alloc(2); const fd = fs.openSync(file, 'r'); try { fs.readSync(fd, head, 0, 2, 0); } finally { fs.closeSync(fd); } if (head.toString() !== 'PK') throw bad('This is not a SceneClaw file (.sceneclaw or .zip).'); };
+// What the import window needs before anything is imported: { locked, details, kind, name, projects }. locked = the password is needed first
+// (details may still be there: they are readable without it unless the sender chose otherwise). Throws PASSWORD_WRONG for a wrong one.
+export async function inspectPackage(file, { password } = {}) {
+  checkZip(file);
+  try {
+    const names = await listZip(file); const man = names.find((e) => e.name === `${FORMAT}.json`); if (!man) throw bad('This is not a SceneClaw project or group.', 400, 'NOT_OURS');
+    const det = names.find((e) => e.name === DETAILS_FILE); const buf = det && (!det.encrypted || password) ? await readEntry(file, DETAILS_FILE, { password }) : null; const details = parsePackageDetails(buf); const sign = needsSign(details) ? { needsSign: true, terms: sha256(buf) } : {};
+    if (man.encrypted && !password) return { locked: true, details, ...sign, detailsLocked: !!det?.encrypted };
+    const m = JSON.parse((await readEntry(file, `${FORMAT}.json`, { password })).toString('utf8'));
+    if (m?.format !== FORMAT || !Array.isArray(m.projects)) throw bad('This is not a SceneClaw project or group.', 400, 'NOT_OURS'); if (m.version > 1) throw bad('This file was made by a newer SceneClaw. Update SceneClaw to import it.');
+    return { locked: false, protected: man.encrypted, details, ...sign, needsAccept: needsAccept(details), kind: m.kind, name: String(m.name || ''), createdAt: m.createdAt || '', projects: m.projects.map((p) => String(p?.name || p?.id || '')), files: names.length };
+  } catch (e) { throw e.status ? e : zipError(e); }
+}
+
+// password: for a protected file; accepted / acceptedBy: the receiver agreed to the terms (needed when the sender asks for it); filename: noted with the terms;
+// signature: { id, name, at } of the signed PDF, when the sender requires one (signature.js)
+export async function importPackage(zip, { intoGroup, password, accepted, acceptedBy, filename, signature } = {}) {
+  const info = await inspectPackage(zip, { password }); const details = info.details;
+  if (info.locked) throw bad('This file is protected with a password. Import it from the Import button of an up-to-date SceneClaw page.', 403, 'PASSWORD');
+  if (info.needsSign && !signature) throw bad('The sender asks you to sign the terms first.', 403, 'SIGN'); if (signature) { accepted = true; acceptedBy = signature.name; }
+  if (info.needsAccept && !accepted) throw bad('The sender asks you to accept the terms first.', 403, 'ACCEPT');
   const work = path.join(config.home, '.imports', crypto.randomBytes(6).toString('hex')); ensureDir(work);
   const made = [];
   try {
-    try { await extractZip(zip, work); } catch (e) { throw bad(`Could not read the ZIP: ${e.message}`); }
+    try { await extractZip(zip, work, { password }); } catch (e) { throw zipError(e); }
     const man = readJson(path.join(work, `${FORMAT}.json`));
-    if (man?.format !== FORMAT || !Array.isArray(man.projects)) throw bad('This ZIP is not a SceneClaw project or group package.');
+    if (man?.format !== FORMAT || !Array.isArray(man.projects)) throw bad('This is not a SceneClaw project or group.');
     if (man.version > 1) throw bad('This package was made by a newer SceneClaw. Update SceneClaw to import it.');
     const idMap = new Map(); // old id -> new id
     for (const p of man.projects) {
       const old = safeEntry(`projects/${p?.id}`)?.slice(9); if (!old || old.includes('/')) continue;
       const src = path.join(work, 'projects', old); const pj = readJson(path.join(src, 'project.json'));
-      if (!pj || !Array.isArray(pj.nodes)) throw bad(`The project “${p?.name || old}” in this ZIP has no valid project.json.`);
+      if (!pj || !Array.isArray(pj.nodes)) throw bad(`The project “${p?.name || old}” in this file has no valid project.json.`);
       const name = String(pj.name || p.name || old); const id = uniqueId(name); const dst = path.join(config.home, id);
       fs.renameSync(src, dst); made.push(id);
       writeJson(path.join(dst, 'project.json'), { ...pj, id, name, updatedAt: new Date().toISOString() });
@@ -181,7 +219,7 @@ export async function importPackage(zip, { intoGroup } = {}) {
     }
     const missingFiles = []; // references (in "prompt" packages) to files that did not travel: the importer adds them in Files and picks them again
     for (const { id, name } of idMap.values()) for (const n of getProject(id).nodes) for (const r of fileRefs(n.type, n.data || {})) { if (!fs.existsSync(path.join(config.home, id, r.kind, r.name))) missingFiles.push({ project: name, node: String(n.data?.title || n.type), kind: r.kind, name: r.name }); }
-    if (!idMap.size) throw bad('This ZIP contains no projects.');
+    if (!idMap.size) throw bad('This file contains no projects.');
     // Global files: added when missing, never overwritten (the importer's own Global files win)
     const addedGlobal = []; const keptGlobal = [];
     const gdir = path.join(work, 'global');
@@ -198,6 +236,10 @@ export async function importPackage(zip, { intoGroup } = {}) {
     } else if (intoGroup) {
       const cur = readGroups(); const g = cur.groups.find((x) => x.id === intoGroup);
       if (g) { writeGroups({ groups: cur.groups.map((x) => (x.id === g.id ? { ...x, projects: [...x.projects, ...[...idMap.values()].map((v) => v.id)] } : x)) }); group = { id: g.id, name: g.name }; }
+    }
+    if (details) { // kept with the import, together with what was accepted
+      const { parts, ...top } = details; const note = { file: filename, accepted: !!accepted, name: acceptedBy, signature }; const own = !isEmpty({ ...top, title: '' }); if (man.kind === 'group' && group && own) storeReceived({ group: group.id }, top, note);
+      for (const [old, p] of idMap) { const part = (man.kind === 'group' && parts.find((x) => x.project === old)?.details) || (own && top); /* a project without its own terms keeps the group's */ if (part) storeReceived({ project: p.id }, part, note); }
     }
     return { kind: man.kind, projects: [...idMap.values()], group: group && { id: group.id, name: group.name }, addedGlobal, keptGlobal, addedClips: clips.added, keptClips: clips.kept, left: Array.isArray(man.options?.left) ? man.options.left : [], missingFiles };
   } catch (e) { for (const id of made) fs.rmSync(path.join(config.home, id), { recursive: true, force: true }); throw e; } // all or nothing

@@ -12,9 +12,9 @@ import { parseTranscript } from './transcript.js';
 
 export const MAIN_TYPES = ['start', 'finish', 'video', 'transition', 'scene'];
 export const ATTACH_TYPES = ['prompt', 'examples', 'assets', 'skill', 'context', 'music', 'sfx', 'media', 'transcript', 'brand', 'template', 'mcptool'];
-export const TOOL_TYPES = ['screencast', 'wpm', 'transmod', 'setvalue', 'randomnumber', 'framepuller', 'base64enc', 'base64dec', 'scriptwriter', 'voicebox', 'transcribe', 'research', 'autocut', 'webcontext', 'pptx', 'pptemplate', 'recorder', 'templategen', 'glbmaker', 'inwebhook', 'webapp', 'outwebhook', 'mediasplit', 'mediamerge', 'mediainject', 'transcriptsplit', 'shellcmd', 'delay', 'startup', 'variable', 'compare', 'arithmetic', 'mcpserver', 'chromakey', 'previewscreen', 'fishprofile', 'fishclone', 'fishscript', 'fishhealth', 'strtransform', 'listiter', 'mapiter', 'repeat', 'strsplit', 'agentnode', 'vdesktop', 'actionsync']; // ToolBox nodes: independent of the timeline chain, may have attachments (prompt, context)
+export const TOOL_TYPES = ['screencast', 'wpm', 'transmod', 'setvalue', 'randomnumber', 'framepuller', 'base64enc', 'base64dec', 'scriptwriter', 'voicebox', 'voiceboxpatch', 'transcribe', 'research', 'autocut', 'webcontext', 'pptx', 'pptemplate', 'recorder', 'templategen', 'glbmaker', 'inwebhook', 'webapp', 'outwebhook', 'mediasplit', 'mediamerge', 'mediainject', 'transcriptsplit', 'shellcmd', 'delay', 'startup', 'variable', 'compare', 'arithmetic', 'mcpserver', 'chromakey', 'previewscreen', 'fishprofile', 'fishclone', 'fishpatch', 'fishscript', 'fishhealth', 'strtransform', 'listiter', 'mapiter', 'repeat', 'strsplit', 'agentnode', 'vdesktop', 'actionsync', 'slidegen', 'planner']; // ToolBox nodes: independent of the timeline chain, may have attachments (prompt, context)
 // ToolBox nodes where Claude does the work (writes, decides, makes): shown as "Agent" nodes in the editor
-export const AGENT_TYPES = ['scriptwriter', 'research', 'webcontext', 'templategen', 'glbmaker', 'autocut', 'transcriptsplit', 'mediainject', 'fishscript', 'agentnode', 'vdesktop', 'screencast'];
+export const AGENT_TYPES = ['scriptwriter', 'research', 'webcontext', 'templategen', 'glbmaker', 'autocut', 'transcriptsplit', 'mediainject', 'fishscript', 'agentnode', 'vdesktop', 'screencast', 'slidegen', 'planner'];
 export const isMain = (n) => MAIN_TYPES.includes(n?.type);
 export const isTool = (n) => TOOL_TYPES.includes(n?.type);
 export const isAttachment = (n) => ATTACH_TYPES.includes(n?.type);
@@ -24,13 +24,13 @@ export const isVideo = (n) => n?.type === 'video' || n?.type === 'scene';
 
 // Which timeline nodes each attachment may hang off.
 // Attachments on the START node are shared with every node; on any other node they are private to that node.
-export const PARENTS = { prompt: ['start', 'video', 'transition', 'scriptwriter', 'research', 'webcontext', 'templategen', 'glbmaker', 'transcriptsplit', 'autocut', 'vdesktop', 'screencast'], examples: ['start', 'video', 'transition', 'templategen', 'glbmaker'], assets: ['start', 'video', 'transition', 'vdesktop', 'templategen', 'glbmaker'], skill: ['start', 'video', 'transition', 'agentnode', 'vdesktop', 'screencast', 'scriptwriter', 'templategen', 'glbmaker'], context: ['start', 'video', 'transition', 'scriptwriter', 'research', 'webcontext', 'templategen', 'glbmaker', 'vdesktop', 'screencast'], music: ['video', 'templategen'], sfx: ['start', 'video', 'transition', 'templategen'],
+export const PARENTS = { prompt: ['start', 'video', 'transition', 'scriptwriter', 'research', 'webcontext', 'templategen', 'glbmaker', 'transcriptsplit', 'autocut', 'vdesktop', 'screencast', 'slidegen', 'planner'], examples: ['start', 'video', 'transition', 'templategen', 'glbmaker'], assets: ['start', 'video', 'transition', 'vdesktop', 'templategen', 'glbmaker', 'slidegen'], skill: ['start', 'video', 'transition', 'agentnode', 'vdesktop', 'screencast', 'planner', 'scriptwriter', 'templategen', 'glbmaker', 'slidegen'], context: ['start', 'video', 'transition', 'scriptwriter', 'research', 'webcontext', 'templategen', 'glbmaker', 'vdesktop', 'screencast', 'slidegen', 'planner'], music: ['video', 'templategen'], sfx: ['start', 'video', 'transition', 'templategen'],
   media: ['video', 'transcribe', 'autocut', 'templategen', 'mediasplit', 'chromakey'], transcript: ['video', 'scriptwriter', 'screencast', 'research', 'autocut', 'templategen', 'glbmaker', 'mediasplit', 'transcriptsplit'], brand: ['start', 'video', 'transition', 'templategen'], template: ['video', 'transition', 'templategen'],
   mcptool: ['mcpserver'] }; // MCP Tool: only on an MCP Server node
 export const ATTACH_LABEL = { prompt: 'Prompt', examples: 'Examples', assets: 'Assets', skill: 'Skill', context: 'Context', music: 'Background Track', sfx: 'Sound Pack', media: 'Media', transcript: 'Transcript', brand: 'Brand', template: 'Template', mcptool: 'MCP Tool' };
 
 // Default titles of ToolBox nodes (mirror of TOOL_LABEL in frontend/src/lib/graph.js).
-export const TOOL_LABEL = { transmod: 'Transcript One-Way Modulator', setvalue: 'Set Value', randomnumber: 'Random Number', framepuller: 'Single-Frame Puller', base64enc: 'Base64 Encoder', base64dec: 'Base64 Decoder', chromakey: 'Chroma Key', previewscreen: 'Preview Screen', scriptwriter: 'Script Writer Agent', voicebox: 'VoiceBox', transcribe: 'Transcribe', research: 'Research Agent', autocut: 'Autocut Agent', webcontext: 'Web Context Agent', pptx: 'Presentation Parser → Video Nodes', pptemplate: 'Presentation as Template', recorder: 'Recorder', templategen: 'Template Generator Agent', glbmaker: 'GLB Agent', inwebhook: 'Incoming Webhook', webapp: 'Web Interface', outwebhook: 'Outgoing Webhook', mediasplit: 'Media Splitter', mediamerge: 'Media Merger', mediainject: 'Media Injector Agent', transcriptsplit: 'Transcript Splitter Agent', shellcmd: 'Run Shell Command', delay: 'Delay', startup: 'Startup Trigger', variable: 'Variable', compare: 'Comparison Operator', arithmetic: 'Arithmetic Operator', mcpserver: 'MCP Server', fishprofile: 'Fish Voice Profile', fishclone: 'Fish Voice Clone', fishscript: 'Fish Scripting Agent', strtransform: 'String Transformer', fishhealth: 'Fish Audio Health Check', listiter: 'List Iterator', mapiter: 'Map Iterator', repeat: 'Repeat', strsplit: 'String Splitter', agentnode: 'Agent', vdesktop: 'Virtual Desktop Agent', screencast: 'Screencast Scripting Agent', wpm: 'WPM Calculator', actionsync: 'Action Sync' };
+export const TOOL_LABEL = { transmod: 'Transcript One-Way Modulator', setvalue: 'Set Value', randomnumber: 'Random Number', framepuller: 'Single-Frame Puller', base64enc: 'Base64 Encoder', base64dec: 'Base64 Decoder', chromakey: 'Chroma Key', previewscreen: 'Preview Screen', scriptwriter: 'Script Writer Agent', voicebox: 'VoiceBox', voiceboxpatch: 'VoiceBox (delay-patch)', transcribe: 'Transcribe', research: 'Research Agent', autocut: 'Autocut Agent', webcontext: 'Web Context Agent', pptx: 'Presentation Parser → Video Nodes', pptemplate: 'Presentation as Template', recorder: 'Recorder', templategen: 'Template Generator Agent', glbmaker: 'GLB Agent', inwebhook: 'Incoming Webhook', webapp: 'Web Interface', outwebhook: 'Outgoing Webhook', mediasplit: 'Media Splitter', mediamerge: 'Media Merger', mediainject: 'Media Injector Agent', transcriptsplit: 'Transcript Splitter Agent', shellcmd: 'Run Shell Command', delay: 'Delay', startup: 'Startup Trigger', variable: 'Variable', compare: 'Comparison Operator', arithmetic: 'Arithmetic Operator', mcpserver: 'MCP Server', fishprofile: 'Fish Voice Profile', fishclone: 'Fish Voice Clone', fishpatch: 'Fish Patched Generation (delay-patch)', fishscript: 'Fish Scripting Agent', strtransform: 'String Transformer', fishhealth: 'Fish Audio Health Check', listiter: 'List Iterator', mapiter: 'Map Iterator', repeat: 'Repeat', strsplit: 'String Splitter', agentnode: 'Agent', vdesktop: 'Virtual Desktop Agent', screencast: 'Screencast Scripting Agent', wpm: 'WPM Calculator', actionsync: 'Action Sync', slidegen: 'Slide Generation Agent', planner: 'Action Planner Agent' };
 export const TRANSITION_LABEL = { fade: 'Fade', slide: 'Slide', wipe: 'Wipe', flip: 'Flip', 'clock-wipe': 'Clock-wipe', cut: 'Hard-cut', custom: 'Custom' };
 export const transitionTitle = (style) => `${TRANSITION_LABEL[style] || 'Fade'} Transition`;
 // User-facing title of a timeline node.
@@ -54,6 +54,25 @@ export function attachmentsOf(p, parentId) {
   const ids = new Set(p.edges.filter((e) => e.target === parentId && !e.sourceHandle).map((e) => e.source));
   return p.nodes.filter((n) => isAttachment(n) && ids.has(n.id)).sort((a, b) => a.position.y - b.position.y);
 }
+// The text wired to an input NOW ('' = nothing wired, or an empty Variable). The node keeps a copy of the last value after the wire is gone, or when the
+// Variable was emptied: for these inputs that does not count.
+export const isWired = (p, node, key) => p.edges.some((x) => x.target === node.id && x.targetHandle === `opt:${key}`);
+export function wiredText(p, node, key) {
+  const e = p.edges.find((x) => x.target === node.id && x.targetHandle === `opt:${key}`); if (!e) return '';
+  const src = p.nodes.find((n) => n.id === e.source); return String((src?.type === 'variable' ? src.data?.value : node.data?.[key]) ?? '').trim();
+}
+export const plannerDraft = (p, node) => wiredText(p, node, 'draft'); // the Action Planner's draft
+export const slidesEnabled = (node) => node.data?.enableSlides === true || node.data?.enableSlides === 'true'; // the Action Planner's Enable Slides: off unless switched on
+// The Virtual Desktop Agent. Its plan is what is wired to Action plan. With neither that nor a narration the person drives it from the chat: then it
+// always waits for them (Keep waiting for me); otherwise that is a switch, off by default. Stay aware: it sees the screen change while it waits.
+// locked = why the switch cannot be moved: 'driven' | 'wired' | ''. As in frontend/src/lib/graph.js
+export const actionPlanOf = (p, node) => wiredText(p, node, 'plan');
+export const isDriven = (p, node) => !isWired(p, node, 'plan') && !p.edges.some((x) => x.target === node.id && x.targetHandle === 'in:transcript');
+export function waitRules(p, node) {
+  const on = (k) => node.data?.[k] === true || node.data?.[k] === 'true'; const locked = (k) => (isWired(p, node, k) ? 'wired' : ''); const driven = isDriven(p, node);
+  return { hold: driven || on('keepWaiting'), holdLocked: driven ? 'driven' : locked('keepWaiting'), aware: on('stayAware'), awareLocked: locked('stayAware') };
+}
+export const recordingLog = (p, node) => wiredText(p, node, 'done'); // the Screencast Scripting Agent's recording: with one, no draft is used
 export function parentOf(p, attId) {
   const e = p.edges.find((x) => x.source === attId && !x.sourceHandle); // an attach edge has no source handle (an MCP Tool's parameter / trigger wires do)
   return e ? p.nodes.find((n) => n.id === e.target && (isMain(n) || isTool(n))) || null : null;
@@ -91,7 +110,7 @@ export const chromaMedia = (p, toolId) => attachmentsOf(p, toolId).filter((a) =>
 // ToolBox output ports. A tool that produces a sub-node has an "output" port (right side); a sub-node of one of these types has an "input" port (left side).
 // Drawing an edge  tool(output) -> sub-node(input)  means: when the tool finishes, REPLACE that sub-node's content with the new result (no new node).
 // With nothing connected, a new sub-node is created beside the tool, as before. EVERY new tool that makes a sub-node must be listed here.
-export const TOOL_OUTPUTS = { transmod: ['transcript'], setvalue: ['variable'], randomnumber: ['variable'], framepuller: ['media'], base64enc: ['variable'], base64dec: ['media', 'assets', 'transcript', 'context'], scriptwriter: ['variable'], arithmetic: ['variable'], voicebox: ['media'], mediamerge: ['media'], mediainject: ['media', 'transcript'], transcribe: ['transcript'], autocut: ['transcript', 'media'], research: ['context'], webcontext: ['context'], glbmaker: ['assets'], templategen: ['template'], pptemplate: ['assets', 'examples'], fishprofile: ['variable'], fishclone: ['media'], recorder: ['media'], fishscript: ['variable'], strtransform: ['variable'], fishhealth: ['variable'], strsplit: ['variable'], agentnode: ['variable'], vdesktop: ['media', 'variable'], screencast: ['variable'], wpm: ['variable'], actionsync: ['media', 'transcript'] }; // vdesktop: recording on 'output', the action list on its own 'actions' port
+export const TOOL_OUTPUTS = { transmod: ['transcript'], setvalue: ['variable'], randomnumber: ['variable'], framepuller: ['media'], base64enc: ['variable'], base64dec: ['media', 'assets', 'transcript', 'context'], scriptwriter: ['variable'], arithmetic: ['variable'], voicebox: ['media'], voiceboxpatch: ['media'], mediamerge: ['media'], mediainject: ['media', 'transcript'], transcribe: ['transcript'], autocut: ['transcript', 'media'], research: ['context'], webcontext: ['context'], glbmaker: ['assets'], templategen: ['template'], pptemplate: ['assets', 'examples'], fishprofile: ['variable'], fishclone: ['media'], fishpatch: ['media'], recorder: ['media'], fishscript: ['variable'], strtransform: ['variable'], fishhealth: ['variable'], strsplit: ['variable'], agentnode: ['variable'], vdesktop: ['media', 'variable'], screencast: ['variable'], planner: ['variable'], wpm: ['variable'], actionsync: ['media', 'transcript'], slidegen: ['assets'] }; // vdesktop: recording on 'output', the action list on its own 'actions' port
 export const INPUT_TYPES = [...new Set(Object.values(TOOL_OUTPUTS).flat())];
 export const isOutputEdge = (e) => e?.sourceHandle === 'output';
 // sub-nodes of `type` wired to the tool's output port
@@ -137,7 +156,8 @@ const routed = (a, agentId, lean, shared) => {
   if (!agentId) return true;
   if (agentId === 'agentnode') return a.type === 'skill' && !shared; // the Agent node: its OWN Skill node(s) are its instructions, nothing shared from Start
   if (agentId === 'tool:vdesktop' && a.type === 'assets') return !shared; // the recorder's own Assets: copied into its desktop, to read and upload
-  if (agentId === 'scriptwriter' || agentId === 'tool:research' || agentId === 'tool:webcontext' || agentId === 'tool:vdesktop' || agentId === 'tool:screencast') return a.type === 'context' || a.type === 'transcript' || (a.type === 'skill' && !shared) || (a.type === 'prompt' && !shared); // ToolBox Script Writer / Research / Context from web: the node's own Prompt + Context, whatever agents they are routed to
+  if (agentId === 'tool:slidegen' && a.type === 'assets') return !shared; // the deck maker's own Assets: the pictures it may put on slides
+  if (agentId === 'scriptwriter' || agentId === 'tool:research' || agentId === 'tool:webcontext' || agentId === 'tool:vdesktop' || agentId === 'tool:screencast' || agentId === 'tool:slidegen' || agentId === 'tool:planner') return a.type === 'context' || a.type === 'transcript' || (a.type === 'skill' && !shared) || (a.type === 'prompt' && !shared); // ToolBox Script Writer / Research / Context from web: the node's own Prompt + Context, whatever agents they are routed to
   const ag = a.data?.agents;
   if (Array.isArray(ag) && ag.length) return ag.includes(agentId);
   return !lean || a.type === 'context' || (a.type === 'prompt' && !shared);
@@ -257,3 +277,13 @@ export function migrateGraph(project) {
 // Start: left "trigger-preview", "trigger-bulk" (regenerate ALL previews) and "trigger-render".
 export const TRIGGER_OUT = ['finish', 'fail', 'receive', 'preview', 'render', 'true', 'false', 'next', 'do', 'evaluate', 'intact']; // 'intact': the String Splitter's On Intact; 'do' / 'evaluate': the Repeat node's body and condition triggers; 'next': the List / Map Iterator's per-item trigger; // 'true' / 'false': the Comparison Operator's ports; 'preview' / 'render': the two ports of the Finish node
 export const isTriggerEdge = (e) => TRIGGER_OUT.includes(e?.sourceHandle) && (e?.targetHandle === 'trigger' || String(e?.targetHandle).startsWith('trigger-'));
+
+// The I/Os of a Web Interface node. Each one is a row with a port on both sides: right (out:<id>, its entry in data.inputs) = the button or field on the page;
+// left (show:<id>, its entry in data.outputs) = what the page shows. A row kept in one list only (from before rows had both) gets the other side here.
+// Same rows, same order in both lists; a side without a wire does not exist on the page. The same function is in frontend/src/lib/graph.js.
+export function webIO(d) {
+  const a = (Array.isArray(d?.inputs) ? d.inputs : []).filter((x) => x?.id), b = (Array.isArray(d?.outputs) ? d.outputs : []).filter((x) => x?.id);
+  const ids = [...new Set([...a, ...b].map((x) => x.id))]; const twin = ({ id, name, description, page }) => ({ id, name, description, ...(page ? { page } : {}) });
+  const side = (own, other) => ids.map((id) => own.find((x) => x.id === id) || twin(other.find((x) => x.id === id)));
+  return { inputs: side(a, b), outputs: side(b, a) };
+}

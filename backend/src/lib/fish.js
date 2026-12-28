@@ -78,6 +78,8 @@ export function fishError(e) {
   if (code === 402) return 'Fish Audio says there is no API credit for this model. Add credit at fish.audio (API Billing), or pick the model “s3-pro-free” (same model, free under fair-use limits).';
   if (code === 429) return `Fish Audio is busy: too many requests at once${reason} (pay-as-you-go allows 5 at the same time). Try again in a moment.`;
   if (code === 422) return `Fish Audio refused the request${reason}: ${String(e.message || '').slice(0, 300)}`;
+  const cause = e?.cause?.code || e?.cause?.message; // fetch only says "fetch failed" or "terminated": what really happened is in the cause
+  if (!code && cause) return `The connection to Fish Audio failed (${String(cause).slice(0, 200)}). Try again.`;
   return String(e?.message || e || 'Fish Audio request failed').slice(0, 400);
 }
 export const sleep = (ms, signal) => new Promise((resolve, reject) => {

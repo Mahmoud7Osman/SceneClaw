@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<!-- The login page (lib/auth.js serves it): for the editor, for Web Interface pages, and inside a frame over either of them when a sign-in ends while it is open. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Sign in · SceneClaw</title>
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; place-items: center; padding: 20px; overflow: auto; color: #f1f1f5; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: radial-gradient(620px 420px at 50% 34%, #e2502f2e, transparent 70%), #0d0d0e; }
+main { width: min(380px, 100%); padding: 34px 30px 30px; border-radius: 24px; border: 1px solid #ffffff21; background: linear-gradient(155deg, #ffffff12, #ffffff03 38%, #ffffff08), #111114c7; box-shadow: 0 30px 90px #000000b3, inset 0 1px 0 #ffffff2e; animation: in .45s cubic-bezier(.16,1,.3,1); }
+@keyframes in { from { opacity: 0; transform: translateY(14px); } }
+.logo { display: block; width: 76px; height: 76px; margin: 0 auto 18px; } .logo svg { display: block; width: 100%; height: 100%; }
+h1 { margin: 0; text-align: center; font-size: 22px; font-weight: 700; letter-spacing: -.025em; } p, #msg { text-wrap: balance; } p { margin: 6px 0 0; text-align: center; color: #a9aab7; font-size: 14px; }
+form { margin-top: 24px; } label { display: block; margin-bottom: 7px; font-size: 13px; font-weight: 600; color: #d6d6dc; }
+.field { position: relative; }
+input { width: 100%; height: 46px; padding: 0 64px 0 15px; border-radius: 13px; border: 1px solid #ffffff24; background: #0000003d; color: #fff; font: inherit; font-size: 16px; outline: none; transition: border-color .15s, box-shadow .15s; }
+input:focus { border-color: #ff7a55; box-shadow: 0 0 0 3px #ff7a5533; } .bad input { border-color: #ff7b7b; }
+.show { position: absolute; right: 6px; top: 6px; height: 34px; padding: 0 11px; border: 0; border-radius: 9px; background: none; color: #a9aab7; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; } .show:hover { color: #fff; }
+.go { width: 100%; height: 46px; margin-top: 16px; border: 0; border-radius: 13px; background: #f4f4f7; color: #131316; font: inherit; font-weight: 700; cursor: pointer; transition: background .15s, opacity .15s; } .go:hover:not(:disabled) { background: #fff; } .go:disabled { opacity: .5; cursor: default; }
+:is(.show, .go):focus-visible { outline: 2px solid #ff7a55; outline-offset: 2px; }
+#msg { min-height: 22px; margin-top: 12px; text-align: center; font-size: 13.5px; color: #ff9d9d; }
+code { display: block; margin-top: 14px; padding: 11px 13px; border-radius: 12px; border: 1px solid #ffffff1f; background: #0000004d; color: #f1f1f5; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; text-align: left; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo" aria-hidden="true">__LOGO__</div>
+  <h1 id="title">Sign in</h1>
+  <p id="lead">You stay signed in on this browser for 7 days.</p>
+  <form id="form">
+    <label for="pw">Password</label>
+    <div class="field" id="field"><input id="pw" name="password" type="password" autocomplete="current-password" required autofocus aria-describedby="msg"><button class="show" type="button" id="show" aria-label="Show the password">Show</button></div>
+    <button class="go" id="go">Sign in</button>
+    <div id="msg" role="alert"></div>
+  </form>
+  <div id="closed" hidden><p>This editor is open to the network but has no password yet, so nobody can use it. On the computer that runs it, type:</p><code>./start.sh password</code><p>In Docker:</p><code>docker exec -it sceneclaw node /app/backend/src/password.js</code><button class="go" type="button" id="again">Check again</button></div>
+</main>
+<script>
+const BASE = '__BASE__'; const $ = (id) => document.getElementById(id);
+const enter = () => { if (new URLSearchParams(location.search).has('over')) parent.postMessage('sceneclaw-signed-in', location.origin); else location.reload(); };
+const say = (text, bad) => { $('msg').textContent = text; $('field').classList.toggle('bad', !!bad); };
+let timer = 0;
+function hold(seconds) { // too many wrong ones: count down
+  clearInterval(timer); let left = seconds; const show = () => { $('go').disabled = left > 0; if (left <= 0) { clearInterval(timer); say(''); $('pw').focus(); return; } const m = Math.floor(left / 60); say(`Too many wrong passwords. Try again in ${m ? `${m}:${String(left % 60).padStart(2, '0')} min` : `${left} s`}.`, true); left--; };
+  show(); timer = setInterval(show, 1000);
+}
+async function look() { // signed in already (another tab), or no password set?
+  try { const s = await (await fetch(BASE + 'status', { cache: 'no-store' })).json(); if (s.signedIn) return enter(); $('form').hidden = s.missing; $('closed').hidden = !s.missing; $('lead').hidden = s.missing; $('title').textContent = s.missing ? 'A password is needed' : 'Sign in'; if (!s.missing) $('pw').focus(); } catch { say('SceneClaw does not answer. Is it running?'); }
+}
+$('show').onclick = () => { const on = $('pw').type === 'password'; $('pw').type = on ? 'text' : 'password'; $('show').textContent = on ? 'Hide' : 'Show'; $('show').setAttribute('aria-label', on ? 'Hide the password' : 'Show the password'); $('pw').focus(); };
+$('again').onclick = look;
+$('form').onsubmit = async (e) => {
+  e.preventDefault(); if ($('go').disabled) return; $('go').disabled = true; say('');
+  try {
+    const r = await fetch(BASE + 'login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) }); const j = await r.json().catch(() => ({}));
+    if (r.ok) return enter();
+    if (j.wait) return hold(j.wait);
+    say(j.error || 'That did not work.', true); $('pw').select();
+  } catch { say('SceneClaw does not answer. Is it running?'); }
+  $('go').disabled = false;
+};
+look();
+</script>
+</body>
+</html>

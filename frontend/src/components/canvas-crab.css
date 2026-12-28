@@ -1,0 +1,6 @@
+/* The crab on the canvas (CanvasCrab.jsx): above the nodes, never in the way of the mouse. While it is out, the logo in the top bar is only its outline. */
+.canvas-crab { position:absolute; left:0; top:0; z-index:3000; overflow:visible; pointer-events:none; }
+.brand svg.crab { transition:transform .35s cubic-bezier(.22,1,.36,1), opacity .3s, filter .3s; }
+.brand svg.crab.away { opacity:.26; filter:grayscale(1); }
+.crab-over { position:absolute; inset:0; z-index:4; overflow:hidden; pointer-events:none; } /* the rope and the helicopter: over the nodes, under the buttons */
+.canvas .skull { right:18px; bottom:calc(var(--dock, 0px) + 18px); }

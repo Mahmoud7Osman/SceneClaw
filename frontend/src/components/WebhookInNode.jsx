@@ -10,7 +10,7 @@ export default function WebhookInNode({ id, data, selected }) {
   const wired = (id) => !!data._wired?.[id];
   return (
     <div className={`node video-node tool-node wh-node ${selected ? 'sel' : ''}`}>
-      <div className="node-top"><span className="node-kind"><Icon name="inbox" /> ToolBox</span><span className="whn-post">POST</span></div>
+      <div className="node-top"><span className="node-kind"><Icon name="inbox" /> MCP / HTTP</span><span className="whn-post">POST</span></div>
       <div className="node-title">{data.title || 'Incoming Webhook'}</div>
       {!outs.length && <div className="node-time">add fields in the side panel</div>}
       <div className="whn-ports">

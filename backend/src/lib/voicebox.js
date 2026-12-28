@@ -71,11 +71,11 @@ export async function withVoicebox(fn) {
 }
 
 // Voicebox's REST API (same host as the MCP endpoint): used to free GPU memory without stopping Voicebox.
-async function rest(path, method = 'GET') {
+async function rest(path, method = 'GET', body) {
   let r;
-  try { r = await fetch(`${VOICEBOX.base}${path}`, { method, headers: VOICEBOX.headers, signal: AbortSignal.timeout(30000) }); }
+  try { r = await fetch(`${VOICEBOX.base}${path}`, { method, headers: { ...VOICEBOX.headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(body ? 60000 : 30000) }); }
   catch (e) { throw new Error(`Cannot reach Voicebox at ${VOICEBOX.base} (${e.message}). Is Voicebox running?`); }
-  if (!r.ok) throw new Error(`Voicebox answered HTTP ${r.status} for ${path}`);
+  if (!r.ok) throw new Error(`Voicebox answered HTTP ${r.status} for ${path}${body ? `: ${(await r.text()).slice(0, 300)}` : ''}`);
   return r.json();
 }
 // Models currently held in memory ([{model_name, display_name}]).
@@ -106,4 +106,20 @@ export async function generateWithInstruct({ profile, text, instruct }) {
   } catch (e) { throw new Error(`Cannot reach Voicebox at ${VOICEBOX.base} (${e.message}). Is Voicebox running?`); }
   if (!r.ok) throw new Error(`Voicebox answered HTTP ${r.status} for /generate: ${(await r.text()).slice(0, 300)}`);
   const d = await r.json(); return { generation_id: d.id || d.generation_id, ...d };
+}
+
+// Speak one text without playing it through the speak tool: POST /generate, with the chunking settings chosen in Voicebox. -> { id }
+export async function generate({ profileId, text, language, engine, instruct }) {
+  const s = await rest('/settings/generation').catch(() => null);
+  const d = await rest('/generate', 'POST', { profile_id: profileId, text, language: language || 'en', engine, ...(instruct ? { instruct: instruct.slice(0, 500) } : {}),
+    ...(s ? { max_chunk_chars: s.max_chunk_chars, crossfade_ms: s.crossfade_ms, normalize: s.normalize_audio } : {}) });
+  return { id: d.id || d.generation_id };
+}
+export const cancelGeneration = (id) => rest(`/generate/${encodeURIComponent(id)}/cancel`, 'POST');
+export const deleteGeneration = (id) => rest(`/history/${encodeURIComponent(id)}`, 'DELETE');
+// The voice "Default voice" means, looked up in Voicebox's own order: this client's MCP binding, then its default playback voice.
+export async function defaultProfileId() {
+  const client = VOICEBOX.headers['X-Voicebox-Client-Id'];
+  const bound = (await rest('/mcp/bindings').catch(() => null))?.items?.find((b) => b.client_id === client)?.profile_id;
+  return bound || (await rest('/settings/captures').catch(() => null))?.default_playback_voice_id || null;
 }

@@ -19,5 +19,11 @@ docs
 reports
 research_notes
 TODOs.md
+# internal plans and issue lists (open security problems among them): never in an image
+**/*_INTERNAL*
+ISSUES.md
+XH_ISSUES.md
 core/dev
+# the desktop launcher runs outside the container
+desktop
 .claude

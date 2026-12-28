@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, fmt, mediaUrl } from '../lib/api.js';
 import { toast } from '../lib/notify.jsx';
 import './transcript-editor.css';
+import { ask } from '../lib/ask.jsx';
 
 const stem = (n) => n.replace(/\.words\.(json|srt)$/i, '').replace(/\.[^.]+$/, '');
 const isAudio = (n) => /\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(n || '');
@@ -63,7 +64,7 @@ export default function TranscriptEditor({ projectId, file, onClose, onSaved }) 
     try { const r = await api.saveTranscriptItems(projectId, file, texts); setOrig(texts); setEditing(null); onSaved?.(r); toast('Transcript saved', r.updated.join(', ')); }
     catch (e) { toast('Could not save the transcript', e.message, 'error'); } finally { setBusy(false); }
   };
-  const close = () => { if (!dirty || window.confirm('Discard your unsaved corrections?')) onClose(); };
+  const close = async () => { if (!dirty || (await ask('Discard your corrections?', { text: 'They are not saved yet.', ok: 'Discard', cancel: 'Keep editing', danger: true }))) onClose(); };
   useEffect(() => { const k = (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (dirty && !busy) save(); } }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); });
 
   // word view: group words into readable lines

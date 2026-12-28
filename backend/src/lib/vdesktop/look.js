@@ -49,12 +49,18 @@ ${body}
 </openbox_config>
 `;
 // The AGENT's: openbox's own menu and shortcuts start any installed program (minimise the browser, right click the desktop), so it has neither.
-// Windows fill the screen, or (`inset`: a wallpaper was chosen) sit in the middle with the wallpaper around them.
+// Windows fill the screen, or (`inset`: a wallpaper was chosen) sit in the middle with the wallpaper around them. The slides' window stays on the
+// layer above the others: openbox would otherwise drop it behind them as it minimizes, and the animation would go unseen.
+export const SLIDES_CLASS = 'SceneClawSlides';
+// Super + a mouse button moves or resizes the window under the pointer from anywhere on it: that is how desktop.js holds a window by its title or its
+// edge (edges are a pixel wide, and Chromium and VS Code draw their own title bars). The size under the maximized state is the whole screen too, so a
+// window that stops being maximized does not jump to a small one first.
 export const agentRc = (inset) => rc(`  <keyboard></keyboard>
   <mouse>
 ${WINDOWS}
+${context('Frame', bind('W-Left', 'Drag', 'Move'), bind('W-Right', 'Drag', 'Resize'))}
   </mouse>
-  <applications><application type="normal">${inset ? '<position force="yes"><x>center</x><y>center</y></position><size><width>88%</width><height>90%</height></size>' : '<maximized>yes</maximized>'}</application></applications>`);
+  <applications><application type="normal">${inset ? '<position force="yes"><x>center</x><y>center</y></position><size><width>88%</width><height>90%</height></size>' : '<position force="yes"><x>0</x><y>0</y></position><size><width>100%</width><height>100%</height></size><maximized>yes</maximized>'}</application><application class="${SLIDES_CLASS}"><layer>above</layer></application></applications>`);
 // The PERSON's own (seen over VNC): a right click on the desktop opens the menu, windows can be resized too.
 export const userRc = (menu) => rc(`  <keyboard>
     <keybind key="C-A-t"><action name="Execute"><command>sceneclaw-terminal</command></action></keybind>
@@ -83,6 +89,29 @@ export function writeTheme(share) { const dir = path.join(share, 'themes', 'Scen
 
 // ---- compositor
 // use-damage off: repainting only what changed leaves stale or see-through windows on a virtual X server
+// Minimizing shrinks a window into the dock (bottom middle) and restoring grows it back out. var-t: 0 = in place, 1 = in the dock.
+export const MINIMIZE_SECONDS = 0.45;
+const RESTORE_WAIT = 0.08; // a restored window is blank until its program has painted it again: it stays small in the dock for that long
+// No fading: picom (12 and 13, either backend) draws a window that is being scaled tiled in some frames while its opacity changes too.
+// (crop-*: drawn only where the shrunk window is, or the renderer tiles it over the rest of its old place)
+const intoDock = (trigger, from, to, delay) => `{
+  triggers = [ "${trigger}" ];
+  var-t = { curve = "cubic-bezier(0.4, 0.0, 0.2, 1.0)"; delay = ${delay}; duration = ${MINIMIZE_SECONDS}; start = ${from}; end = ${to}; };
+  scale-x = "1 - 0.94 * var-t";
+  scale-y = "1 - 0.94 * var-t";
+  shadow-scale-x = "scale-x";
+  shadow-scale-y = "scale-y";
+  offset-x = "var-t * (window-monitor-x + window-monitor-width / 2 - window-width * 0.03 - window-x)";
+  offset-y = "var-t * (window-monitor-y + window-monitor-height - 40 - window-height * 0.06 - window-y)";
+  shadow-offset-x = "offset-x";
+  shadow-offset-y = "offset-y";
+  crop-x = "window-x + offset-x";
+  crop-y = "window-y + offset-y";
+  crop-width = "window-width * scale-x";
+  crop-height = "window-height * scale-y";
+  opacity = 1;
+  shadow-opacity = 0.45;
+}`;
 export const PICOM = `backend = "xrender";
 use-damage = false;
 vsync = false;
@@ -95,6 +124,7 @@ shadow-opacity = 0.45;
 corner-radius = 12;
 shadow-exclude = [ "window_type = 'dock'", "window_type = 'desktop'" ];
 rounded-corners-exclude = [ "window_type = 'dock'", "window_type = 'desktop'" ];
+animations = ( ${intoDock('hide', 0, 1, 0)}, ${intoDock('show', 1, 0, RESTORE_WAIT)} );
 `;
 
 // ---- dock
@@ -138,18 +168,24 @@ const systemEntry = (names) => {
   }
   return { name: names[0] };
 };
+export const entryName = (names) => systemEntry(names).name; // what the dock's entry of a program is called
+// the icon of the slides in the dock (they are a window of this app's own, so no program brings one)
+export const SLIDES_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="3" y="6" width="42" height="29" rx="5" fill="#6f4df0"/><rect x="8" y="11" width="32" height="19" rx="2" fill="#fff"/><rect x="12" y="15" width="13" height="3" rx="1.5" fill="#6f4df0"/><rect x="12" y="21" width="10" height="2.5" rx="1.2" fill="#b9aef5"/><rect x="28" y="20" width="3" height="7" fill="#b9aef5"/><rect x="33" y="15" width="3" height="12" fill="#6f4df0"/><path d="M24 35v4M16 43l8-5 8 5" stroke="#6f4df0" stroke-width="3" fill="none" stroke-linecap="round"/></svg>`;
 // items: [{ label, script, entries: [desktop entry names], wm, icon }] -> the dock's settings in `config`, its launchers' entries in `share`
-export function writeDock({ config, share }, items) {
+export const DOCK_STEP = 67.2; // pixels between two icons: icon-size and ItemPadding below (plank counts padding in tenths of the icon)
+// running: also show programs that are open and have no launcher (a person's desktop; a recording's icons stay where they are)
+export function writeDock({ config, share, running = false }, items) {
   const apps = path.join(share, 'applications'); const launchers = path.join(config, 'plank', 'dock1', 'launchers'); const settings = path.join(config, 'glib-2.0', 'settings');
   const theme = path.join(share, 'plank', 'themes', 'SceneClaw');
+  for (const d of [apps, launchers]) fs.rmSync(d, { recursive: true, force: true }); // (written again when apps are added)
   for (const d of [apps, launchers, settings, theme]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(theme, 'dock.theme'), DOCK_THEME);
   const names = items.map((it) => {
-    const sys = systemEntry(it.entries);
-    fs.writeFileSync(path.join(apps, `${sys.name}.desktop`), `[Desktop Entry]\nType=Application\nName=${it.label}\nExec=${it.script}\nIcon=${it.icon || sys.icon || 'chromium'}\nStartupWMClass=${sys.wm || it.wm}\nTerminal=false\n`);
+    const sys = systemEntry(it.entries); if (it.name) sys.name = it.name;
+    fs.writeFileSync(path.join(apps, `${sys.name}.desktop`), `[Desktop Entry]\nType=Application\nName=${it.label}\nExec=${it.script}\nIcon=${it.icon || sys.icon || 'chromium'}\nStartupWMClass=${it.cls || sys.wm || it.wm}\nTerminal=false\n`);
     fs.writeFileSync(path.join(launchers, `${sys.name}.dockitem`), `[PlankDockItemPreferences]\nLauncher=file://${path.join(apps, `${sys.name}.desktop`)}\n`);
     return `'${sys.name}.dockitem'`;
   });
   // GSettings read from a file (GSETTINGS_BACKEND=keyfile): always visible, nothing to rearrange, only the launchers
-  fs.writeFileSync(path.join(settings, 'keyfile'), `[net/launchpad/plank/docks/dock1]\ntheme='SceneClaw'\nposition='bottom'\nhide-mode='none'\nicon-size=48\nzoom-enabled=false\nlock-items=true\nshow-dock-item=false\npinned-only=true\nauto-pinning=false\ndock-items=[${names.join(', ')}]\n`);
+  fs.writeFileSync(path.join(settings, 'keyfile'), `[net/launchpad/plank/docks/dock1]\ntheme='SceneClaw'\nposition='bottom'\nhide-mode='none'\nicon-size=48\nzoom-enabled=false\nlock-items=true\nshow-dock-item=false\npinned-only=${!running}\nauto-pinning=false\ndock-items=[${names.join(', ')}]\n`);
 }

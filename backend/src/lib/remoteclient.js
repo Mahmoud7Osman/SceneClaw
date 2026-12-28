@@ -14,7 +14,7 @@ import { writeZip, extractZip, safeEntry } from './zipio.js';
 import { getRenderPrefs } from './renderprefs.js';
 import { getRemoteConfig, normalizeServerUrl, REMOTE_MAX_BYTES } from './remoteconfig.js';
 
-const SKIP_TOP = new Set(['node_modules', '.runs', 'outputs', 'public', 'out']);
+const SKIP_TOP = new Set(['details.json', 'node_modules', '.runs', 'outputs', 'public', 'out']);
 const SKIP_FILE = /(\.part|\.tmp|\.tmp\.mp4|\.before-attachment-nodes|\.DS_Store)$/i;
 
 // Everything the render needs: project.json, media, transcripts, assets, examples, cache, generated scenes (+ the Global files they use).

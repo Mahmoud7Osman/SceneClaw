@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md) · [Install without Docker](setup.md)
 
-Docker is the easiest way to run SceneClaw Studio. One container holds the editor, the video engines, ffmpeg, Claude Code, Manim and transcription. To keep the image small, transcription runs on the CPU and Blender is left out by default; see [Build the image yourself](#build-the-image-yourself) to add GPU transcription or Blender. You only need [Docker](https://docs.docker.com/get-docker/).
+Docker is the easiest way to run SceneClaw Studio. One container holds the editor, the video engines, ffmpeg, Claude Code, Manim, Blender, the virtual desktop and transcription. Transcription runs on the CPU; see [Build the image yourself](#build-the-image-yourself) to run it on your NVIDIA GPU. You only need [Docker](https://docs.docker.com/get-docker/).
 
 Text to speech is not inside the container: it comes from your own [Voicebox](https://github.com/jamiepine/voicebox) server, or from the [Fish Audio](https://fish.audio) cloud (see [Settings](#settings)).
 
@@ -124,6 +124,8 @@ docker rm sceneclaw
 docker pull mahmoud9osman/sceneclaw:latest
 ```
 
+Docker downloads only the parts that changed: usually a few MB, more when a large part such as Blender or Claude Code got a new version.
+
 **3. Start it again** with the same `docker run` command you used in [Install](#install).
 
 **4. Free up space (optional)** by removing the old image:
@@ -198,7 +200,8 @@ Put these in your `.env` file. All are optional. The full list is in [`.env.exam
 | `FISH_API_KEY` | Your [Fish Audio](https://fish.audio/app/api-keys) key, for the Fish Audio nodes (voice profiles, voice cloning, speech). You can also paste it in a Fish Audio node instead. A key saved there wins over this one. |
 | `TRANSCRIBE_LANGUAGE` | Force a transcription language, like `en` or `ar`. By default it is detected. |
 | `SCENECLAW_DEBUG=1` | Show more output in the terminal. |
-| `SCENECLAW_ALLOW_ALL_ORIGINS=1` | Let other devices use the editor. See the warning in [More ways to run](#more-ways-to-run). |
+| `SCENECLAW_PASSWORD` | The password of the editor and the web interfaces. You can also set one in **Settings → Login**. |
+| `SCENECLAW_ALLOW_ALL_ORIGINS=1` | Let other devices use the editor. It needs a password. See the warning in [More ways to run](#more-ways-to-run). |
 
 ---
 
@@ -215,7 +218,15 @@ docker run -dt --restart unless-stopped --name sceneclaw --env-file .env --add-h
 **From other devices on your network:**
 
 > [!WARNING]
-> The editor has no password. Anyone on your network could open your projects and run commands. Only do this on a network you trust.
+> Whoever signs in can open your projects and run commands, and `http` is not encrypted: someone on the same network could listen in. Only do this on a network you trust.
+
+The editor needs a password for this; without one, nobody is let in. Put `SCENECLAW_PASSWORD=your-password` in `.env` first, or set one while the container runs:
+
+```bash
+docker exec -it sceneclaw node /app/backend/src/password.js
+```
+
+Then start the container like this:
 
 ```bash
 docker run -it --name sceneclaw --env-file .env -e SCENECLAW_ALLOW_ALL_ORIGINS=1 --add-host=host.docker.internal:host-gateway -p 0.0.0.0:9898:9898 -v sceneclaw-data:/data -v sceneclaw-glb:/glb-pack mahmoud9osman/sceneclaw:latest
@@ -231,19 +242,23 @@ docker run -it --name sceneclaw --env-file .env --add-host=host.docker.internal:
 
 ### The virtual desktop
 
-**The Virtual Desktop Agent** works with the commands above. The image gives its screen a browser, a **terminal** (QTerminal), **OBS Studio**, a dock (Plank) with a modern window theme, and a viewer. Its browser runs without Chromium's own sandbox in Docker (the container is the boundary).
+**The Virtual Desktop Agent** works with the commands above. The image gives its screen a browser, a **terminal** (QTerminal), a dock (Plank) with a modern window theme, and a viewer. Its browser runs without Chromium's own sandbox in Docker (the container is the boundary).
 
 **Wallpaper:** add an **Assets** node, pick a picture in it (png, jpg, gif, webp or bmp) and wire its **give** dot to the recorder's **wallpaper** input. The recorder's windows then leave a margin, so the picture shows in the video. Without one, the background is a soft gradient and windows fill the screen above the dock.
 
-**Watch the agent work:** wire the recorder's **live preview** port to a **Preview Screen** node. It shows the agent's screen while it records, a few frames a second, and takes no clicks or keys; **Watch large** opens it in its own tab.
+**Dock apps:** choose a **machine** on the recorder, then **Dock apps → Add app**, to put other installed programs in its dock. In Docker, only programs in the image are offered. One installed with `apt-get` in the running container is offered too, until the container is replaced.
+
+**Watch the agent work:** wire the recorder's **live preview** port to a **Preview Screen** node. It shows the agent's screen while it records and takes no clicks or keys (the screen itself refuses them); **Watch large** opens it in its own tab.
+
+**Machines (keep extensions, settings and sign-ins).** A recording normally starts from an empty desktop. To start from a prepared one, press **New** next to **Machine** on the recorder node and name it (start from an empty desktop, from this computer's VS Code and git settings, or as a copy of another machine). Then press **Open Desktop**, install what you need, sign in, and press **Save & close** (it also saves by itself after two hours with nobody looking). Each recording with that machine gets a copy of it, which is thrown away afterwards, so a recording never changes the machine. One recording at a time uses a machine; others wait. Machines are kept on this computer (`/data/.desktop/machines`, on the `/data` volume), outside your projects, so they are not exported with a project. Whatever is installed or signed in on a machine can show up in a video, and the recording agent, which reads web pages, can use it. The machine can also be wired in on the recorder's **Machine** input (a choice: a machine's name, or `clean`).
 
 **See it and use it:** press **Open Desktop** on a Virtual Desktop Agent. A new tab shows the screen, through the same port 9898 (`/vnc/`); nothing else needs publishing.
 
-- Normally it is **your own desktop** (one per project). Open the browser, the terminal and OBS from the dock, or by right-clicking the background; `Ctrl+Alt+T` opens a terminal. **Close desktop** on the node shuts it down, and so do two hours without anyone looking.
+- Normally it is **your own desktop** (one per project). Open the browser and the terminal from the dock, or by right-clicking the background; `Ctrl+Alt+T` opens a terminal. **Close desktop** on the node shuts it down, and so do two hours without anyone looking.
 - While a recording runs, it shows **that screen**, view only. Switch "View only" off in the viewer's side bar to take over; what you then do is filmed.
 - **Sign in** (for sites that need an account) opens the page on your own desktop. Sign in there; recordings of that project then use that sign-in.
 
-The recording agent may use the terminal and OBS too, when the narration or the task is about them.
+The recording agent may use the terminal too, when the narration or the task is about them.
 
 `claude` typed in the terminal uses the same sign-in as the app (kept in `/data/.claude`), so you log in only once.
 
@@ -253,9 +268,9 @@ The recording agent may use the terminal and OBS too, when the narration or the 
 sudo apt-get update && sudo apt-get install -y htop
 ```
 
-**What is kept:** browser sign-ins, your desktop's files and app settings (terminal, OBS) are on the `/data` volume, in `/data/.desktop`, so they survive an [update](#update). Programs you installed with `apt-get` live in the container: a new container starts without them.
+**What is kept:** browser sign-ins, your desktop's files and app settings (such as the terminal’s) are on the `/data` volume, in `/data/.desktop`, so they survive an [update](#update). Programs you installed with `apt-get` live in the container: a new container starts without them.
 
-> **Know what this allows.** Whoever can open the editor gets a terminal that can become root inside the container. The recording agent reads web pages, and a page written to trick it could get it to run commands there, where your projects, your Claude login and your browser sign-ins (`/data`) are. Keep the port on `127.0.0.1`. To leave the terminal out, build the image with `--build-arg VIRTUAL_DESKTOP_FEATURES="obs vnc feh plank"`.
+> **Know what this allows.** Whoever can open the editor gets a terminal that can become root inside the container. The recording agent reads web pages, and a page written to trick it could get it to run commands there, where your projects, your Claude login and your browser sign-ins (`/data`) are. Keep the port on `127.0.0.1`. To leave the terminal out, build the image with `--build-arg VIRTUAL_DESKTOP_FEATURES="vnc feh plank"`.
 
 ---
 
@@ -277,26 +292,26 @@ docker build -t sceneclaw-studio .
 
 Then use `sceneclaw-studio` instead of `mahmoud9osman/sceneclaw:latest` in the commands above. To update a self-built image, run `git pull` and build again.
 
-By default, transcription runs on the CPU and the 3D model maker is **not** in the image. Add them if you need them:
+Every feature is in the image by default, but transcription runs on the CPU. For your NVIDIA GPU, add CUDA:
 
 | Add to `docker build` | Adds | Size |
 |---|---|---|
 | `--build-arg WITH_CUDA=1` | Transcription on your NVIDIA GPU (CUDA) | ~4 GB more |
-| `--build-arg WITH_BLENDER=1` | 3D model maker (Blender) | ~0.6 GB |
 
-To make the image smaller still, leave out what you don't need:
+To make the image smaller, leave out what you don't need:
 
 | Add to `docker build` | Leaves out | Saves |
 |---|---|---|
 | `--build-arg WITH_PPTX=0` | PowerPoint import | ~0.5 GB |
 | `--build-arg WITH_MANIM=0` | Manim nodes | ~0.3 GB |
+| `--build-arg WITH_BLENDER=0` | 3D model maker (Blender) | ~0.6 GB |
 | `--build-arg WITH_VDESKTOP=0` | Virtual Desktop Agent (screen recording) | ~0.75 GB |
 
 The [virtual desktop](#the-virtual-desktop) has two settings of its own:
 
 | Add to `docker build` | What it does |
 |---|---|
-| `--build-arg VIRTUAL_DESKTOP_FEATURES="qterminal obs vnc feh plank"` | What the desktop has besides the browser (this is the default; give any of them, or `""`). `qterminal` = a terminal, `obs` = [OBS Studio](https://obsproject.com), `vnc` = the **Open Desktop** viewer, `feh` = the wallpaper, `plank` = the dock (with shadows and round corners). |
+| `--build-arg VIRTUAL_DESKTOP_FEATURES="qterminal vnc feh plank"` | What the desktop has besides the browser (this is the default; give any of them, or `""`). `qterminal` = a terminal, `vnc` = the **Open Desktop** viewer and the **Preview Screen**'s live view ([TurboVNC](https://turbovnc.org), from its own package repository), `feh` = the wallpaper, `plank` = the dock (with shadows and round corners). Not in the default: `vscode` = VS Code, for recordings that write code (~0.5 GB, from Microsoft's package repository, under Microsoft's licence). |
 | `--build-arg NODE_PASSWORD=…` | The `sudo` password, instead of `sceneclaw`. Anyone who has the image can read it (`docker history`). |
 
 ---

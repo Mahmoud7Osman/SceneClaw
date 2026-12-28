@@ -3,6 +3,7 @@ import { api } from '../lib/api.js';
 import { diffLines } from '../lib/diff.js';
 import Modal from './Modal.jsx';
 import { toast } from '../lib/notify.jsx';
+import { ask } from '../lib/ask.jsx';
 
 // Scene versions for one node: every Remotion Agent result is kept; view/diff against current, restore.
 export default function VersionsSection({ project, node, runsSig, onRestored }) {
@@ -16,7 +17,7 @@ export default function VersionsSection({ project, node, runsSig, onRestored }) 
     } catch (e) { toast('Could not open the version', e.message, 'error'); }
   };
   const restore = async (v) => {
-    if (!confirm(`Restore version ${v.n}? The current scene is kept in history.`)) return;
+    if (!(await ask(`Restore version ${v.n}?`, { text: 'The current scene is kept in the history.', ok: 'Restore' }))) return;
     setBusy(true);
     try { await api.restoreVersion(project.id, node.id, v.id); onRestored?.(); toast(`Restored version ${v.n}`, 'Re-render the node or check the live preview.'); setView(null); load(); }
     catch (e) { toast('Restore failed', e.message, 'error'); } finally { setBusy(false); }

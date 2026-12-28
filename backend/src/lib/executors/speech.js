@@ -31,8 +31,8 @@ async function voiceboxStatus(id, signal) {
   } catch { /* timeout or network: report the last status we saw */ }
   return last;
 }
-// Wait for Voicebox to finish the generation, then download the audio into the project's assets.
-async function importAudio({ cwd, id, node, emit, signal, dir = 'videos', name }) {
+// Wait until Voicebox has finished a generation; throws if it fails, is cancelled or never finishes.
+export async function waitForGeneration(id, { emit, signal }) {
   let finished = false; let s = '';
   for (let i = 0; i < 180; i++) {
     if (signal?.aborted) throw new Error('cancelled');
@@ -45,18 +45,25 @@ async function importAudio({ cwd, id, node, emit, signal, dir = 'videos', name }
   }
   // never download a half-made (or missing) file as if it were the narration
   if (!finished) throw new Error(`Voicebox did not finish the audio in time (last status: ${s || 'unknown'}). It may still appear in Voicebox's history.`);
+}
+// Where new narration goes: the user's own name for it (never overwriting an existing file), else narration-<node>-….
+export function narrationFile({ cwd, node, emit, dir = 'videos', name, ext }) {
+  fs.mkdirSync(path.join(cwd, dir), { recursive: true });
+  if (!name || !String(name).trim()) return `${dir}/narration-${node}-${Date.now().toString(36)}.${ext}`;
+  const wanted = cleanMediaName(name, `x.${ext}`); const stem = wanted.slice(0, -(ext.length + 1));
+  let n = 1; let rel = `${dir}/${wanted}`;
+  while (fs.existsSync(path.join(cwd, rel))) rel = `${dir}/${stem}-${++n}.${ext}`;
+  if (n > 1) emit({ type: 'log', text: `“${wanted}” already exists, saved as ${path.basename(rel)}` });
+  return rel;
+}
+// Wait for Voicebox to finish the generation, then download the audio into the project's assets.
+async function importAudio({ cwd, id, node, emit, signal, dir, name }) {
+  await waitForGeneration(id, { emit, signal });
   const r = await fetch(`${VOICEBOX.base}/audio/${id}`, { headers: VOICEBOX.headers });
   if (!r.ok) throw new Error(`Could not download the audio (HTTP ${r.status})`);
   const ct = r.headers.get('content-type') || '';
   const ext = /mpeg|mp3/.test(ct) ? 'mp3' : /ogg/.test(ct) ? 'ogg' : /flac/.test(ct) ? 'flac' : 'wav';
-  fs.mkdirSync(path.join(cwd, dir), { recursive: true });
-  let rel = `${dir}/narration-${node}-${Date.now().toString(36)}.${ext}`; // default name
-  if (name && String(name).trim()) { // the user's own name for the media; never overwrite an existing file
-    const wanted = cleanMediaName(name, `x.${ext}`); const stem = wanted.slice(0, -(ext.length + 1));
-    let n = 1; rel = `${dir}/${wanted}`;
-    while (fs.existsSync(path.join(cwd, rel))) rel = `${dir}/${stem}-${++n}.${ext}`;
-    if (n > 1) emit({ type: 'log', text: `“${wanted}” already exists, saved as ${path.basename(rel)}` });
-  }
+  const rel = narrationFile({ cwd, node, emit, dir, name, ext });
   fs.writeFileSync(path.join(cwd, rel), Buffer.from(await r.arrayBuffer()));
   return rel;
 }

@@ -2,9 +2,12 @@
 // every action is a request to this server, served by the webhook listener (and, through the frontend port, by the reverse proxy):
 //   GET  /webapp/<project>/<node>/?reverse_proxy=<token>      the page (always lib/webapp-template.html; it renders everything from api/config)
 //   GET  /webapp/<project>/<node>/api/config          what to show: the inputs, typed by what each one is wired to
-//   POST /webapp/<project>/<node>/api/submit          { values: { <input id>: value } } -> delivered into the wired sub-nodes / options (the page sends the filled-in inputs when one of its buttons is pressed)
+//   POST /webapp/<project>/<node>/api/submit          { values: { <input id>: value }, button?: <input id> } -> delivered into the wired sub-nodes / options (the page sends the filled-in inputs when one of its buttons is pressed)
 //   POST /webapp/<project>/<node>/api/press/<input>   a button input: fires the trigger(s) it is wired to (Start → Preview / Render, a tool's Trigger…)
 //   GET  /webapp/<project>/<node>/api/outputs         the OUTPUTS: what the wired nodes hold now (text, numbers, lists, files...), shown on the page's Outputs page (lib/weboutputs.js)
+//   GET  /webapp/<project>/<node>/api/output/<id>/live        an output fed by an agent's screen: its pictures while it records (MJPEG, view only)
+//   GET/POST …/api/output/<id>/chat                  the chat with that agent, only when the I/O allows it ("Allow chat", its chat): read it / write to it (lib/vdesktop/chatdesk.js)
+//   GET  /webapp/<project>/<node>/api/chat.js         the chat box itself (lib/vdesktop/chat-client.js), the same one the editor has
 //   GET  /webapp/<project>/<node>/api/output/<id>/file/<n>   one file of an output (add ?download=1 to download); for a "To file" output: the file written for it (lib/webfiles.js)
 //   POST /webapp/<project>/<node>/api/output/<id>/downloaded   { name }: the page finished downloading a "To file" file; with "Delete when download successful" it is removed from the project
 //   GET  /webapp/<project>/<node>/api/status          what the project is doing now + the latest video
@@ -14,7 +17,7 @@
 //                                                    { same: true } when nothing changed; ?have=<layoutKey> leaves out the picture the page already has;
 //                                                    ?wait=1 holds the answer until something changes (at most 25 s)
 //   POST /webapp/<project>/<node>/api/improve        Home page "Suggest Changes" / "Auto Fix" on the whole video (the Video section's whole-video change / frame fix), then optionally a render
-// Every request carries the node's token: "Authorization: Bearer <token>" or "?reverse_proxy=<token>" (the page's link has it; the old "?token=" still works).
+// Every request needs the editor's login when a password is set (lib/auth.js), and carries the node's token: "Authorization: Bearer <token>" or "?reverse_proxy=<token>" (the page's link has it; the old "?token=" still works).
 //
 // An input is ONE output port of the node (out:<id>); what it is wired to decides what it is on the page:
 //   a trigger (Start's Preview / Render, a tool's Trigger)         -> a BUTTON (pressing it sends the trigger)
@@ -22,6 +25,9 @@
 //   a tool option (choice / true-false / text / number)             -> the matching control, with the live list of choices
 //   a file sub-node (Media, Assets…)                                -> a file upload, or (file mode "pick") a choice among the existing files
 // Values are validated and delivered by the Incoming Webhook code (webhookin.js receive()): an input is a webhook field whose JSON path is its id.
+// A field also shows what its target holds NOW ("current", unless the input's showCurrent is off). The page sends only what the visitor changes, so a field
+// left alone keeps the node's value; such a value satisfies "required", and the input's Default is for a target that holds nothing.
+import { PAGE_SCRIPT } from './auth.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getProject } from './storage.js';
@@ -30,7 +36,7 @@ import { fire, note, triggerNode, stopNode } from './engine.js';
 import { listAgents } from './agents.js';
 import { EFFORTS } from './claude.js';
 import { listRuns } from './runs.js';
-import { nodeTitle } from './graph.js';
+import { nodeTitle, webIO } from './graph.js';
 import { orderNodes } from './compose.js';
 import { agentFitsNode } from './engines.js';
 import * as fixlist from './fixlist.js';
@@ -41,6 +47,8 @@ import { latestVideo } from './placeholders.js';
 import { slug } from './fsx.js';
 import { mountPlayer } from './player.js';
 import { resolveOutputs, publicOf, outputById } from './weboutputs.js';
+import { streamLive } from './vdesktop/viewer.js';
+import { chatOf, writeChat } from './vdesktop/chatdesk.js';
 import { ensureFile, consume, toFileOf } from './webfiles.js';
 
 export const PREFIX = '/webapp';
@@ -56,23 +64,51 @@ const triggerLabel = (project, e) => {
   return `${nodeTitle(t)} → ${e.targetHandle === 'trigger-render' ? 'Render' : 'Trigger'}`;
 };
 
+// What an input's target holds NOW, in the words of the page's control (a file upload: the names of its files). undefined = nothing there.
+const MAX_CURRENT = 1024 * 1024; // a longer text is not given to the page: the field stays empty and, left alone, is not sent back
+function currentOf(t, spec) {
+  const d = t.node.data || {}; const text = (v) => { const s = v === undefined || v === null ? '' : String(v); return s.trim() && s.length <= MAX_CURRENT ? s : undefined; };
+  if (spec.kind === 'option') {
+    const raw = d[t.opt.field]; if (raw === undefined || raw === null) return undefined;
+    if (spec.valueKind === 'boolean') return raw === true || raw === 'true';
+    if (spec.valueKind === 'number') return String(raw).trim() && Number.isFinite(Number(raw)) ? Number(raw) : undefined;
+    const map = spec.choices?.map; if (map) return spec.allowed?.find((v) => map(v) === raw); // a list that stores something other than it shows ("default" voice = "")
+    const s = text(raw); return s !== undefined && spec.allowed && !spec.allowed.includes(s) ? undefined : s;
+  }
+  const f = t.fmt;
+  if (spec.kind === 'text') return text(f.split ? (d.splits || []).find((x) => x.id === f.split)?.range : d[f.field]);
+  const refs = [].concat(f.list ? d.files : d[f.field]).filter(Boolean).map(String);
+  if (spec.kind === 'pick') { const v = refs.filter((r) => spec.allowed.includes(r)); return v.length ? (spec.list ? v : v[0]) : undefined; }
+  return refs.length ? refs.map((r) => path.basename(r)) : undefined;
+}
+
+// PAGES of the web page's menu: "Control Panel" (id '') and the node's own (data.pages). An input / output says which one it is on (its page).
+// What an I/O shows (its left port) sits inside the card of its own button / field (its right port). One with only its left port wired can be put under another
+// I/O (its link = that one's id); otherwise it stands on its own, last on its page.
+const PAGE_ID = /^[\w-]{1,40}$/; const str = (v) => String(v || '').trim();
+export const pagesOf = (node) => (Array.isArray(node.data?.pages) ? node.data.pages : []).filter((p) => p && PAGE_ID.test(String(p.id || ''))).map((p) => ({ id: String(p.id), name: str(p.name) || 'Page', description: str(p.description), icon: str(p.icon) }));
+const pageOf = (node, x) => (pagesOf(node).some((p) => p.id === x?.page) ? x.page : '');
+const isWired = (project, node, port) => project.edges.some((e) => (e.source === node.id && e.sourceHandle === port) || (e.target === node.id && e.targetHandle === port));
+function placeOf(project, node, o) { const on = [o.id, o.link].find((id) => id && isWired(project, node, `out:${id}`)); const link = on && webIO(node.data).inputs.find((i) => i.id === on); return { page: pageOf(node, link || o), ...(link ? { link: link.id } : {}) }; }
+
 // The inputs as the page sees them. kind: button | text | textarea | choice | boolean | number | file | none (not wired: hidden on the page)
 export async function inputsOf(project, node) {
   const out = [];
-  for (const i of Array.isArray(node.data?.inputs) ? node.data.inputs : []) {
+  for (const i of webIO(node.data).inputs) {
     if (!i || !i.id) continue;
     const handle = `out:${i.id}`; const wires = project.edges.filter((e) => e.source === node.id && e.sourceHandle === handle);
-    const base = { id: i.id, name: String(i.name || '').trim() || 'Input', description: String(i.description || '').trim() };
+    const base = { id: i.id, name: String(i.name || '').trim() || 'Input', description: String(i.description || '').trim(), page: pageOf(node, i) };
     const triggers = wires.filter(isTriggerWire);
     if (triggers.length) { out.push({ ...base, kind: 'button', what: triggers.map((e) => triggerLabel(project, e)).filter(Boolean), required: false }); continue; }
     const t = targetsOf(project, node.id, handle)[0];
-    if (!t) { out.push({ ...base, kind: 'none', problem: 'Not connected: wire this input to a trigger (a button), a text sub-node, a tool option or a file sub-node.' }); continue; }
+    if (!t) { out.push({ ...base, kind: 'none', problem: 'nothing is wired to it yet, so the page leaves it out. Wire its right port to a trigger (a button) or to a text sub-node, tool option or file sub-node (a field), or its left port to a node whose content the page should show.' }); continue; }
     const fileMode = t.kind === 'input' && t.fmt.kind === 'file' && i.fileMode === 'pick' && t.fmt.pick ? 'pick' : 'upload';
     const spec = await specOf(project.id, t, fileMode);
     const required = t.kind === 'option' || fileMode === 'pick' ? i.required === true : i.required !== false;
     const canPick = t.kind === 'input' && t.fmt.kind === 'file' && !!t.fmt.pick; // a file sub-node can also be given an EXISTING file (a choice) instead of an upload
     const semantic = t.kind === 'option' && t.node.type === 'start' && t.opt.key === 'ratio' ? 'ratio' : undefined; // the page draws the video-ratio choice as shape cards
-    const item = { ...base, required, target: t.label, ...(semantic ? { semantic } : {}), ...(canPick ? { canPick: true, fileMode } : {}), ...(i.default !== undefined && i.default !== '' ? { default: i.default } : {}), ...(spec.note ? { note: spec.note } : {}) };
+    const live = i.showCurrent !== false; const current = live ? currentOf(t, spec) : undefined;
+    const item = { ...base, required, target: t.label, ...(live ? { live: true } : {}), ...(current !== undefined ? { current } : {}), ...(semantic ? { semantic } : {}), ...(canPick ? { canPick: true, fileMode } : {}), ...(i.default !== undefined && i.default !== '' ? { default: i.default } : {}), ...(spec.note ? { note: spec.note } : {}) };
     if (spec.kind === 'text') out.push({ ...item, kind: 'textarea' });
     else if (spec.kind === 'option') {
       if (spec.valueKind === 'boolean') out.push({ ...item, kind: 'boolean' });
@@ -90,13 +126,13 @@ export async function configOf(project, node) {
   const inputs = await inputsOf(project, node);
   const shown = inputs.filter((i) => i.kind !== 'none');
   const problems = [];
-  for (const i of inputs) { if (i.kind === 'none') problems.push(`“${i.name}”: ${i.problem}`); }
-  if (inputs.some((i) => !['button', 'none'].includes(i.kind)) && !inputs.some((i) => i.kind === 'button')) problems.push('The page has fields but no button: fields are sent when a button is pressed. Add an input wired to a trigger (e.g. Start → Preview).');
-  const names = new Map(); for (const i of inputs) names.set(i.name.toLowerCase(), (names.get(i.name.toLowerCase()) || 0) + 1);
-  for (const [n, c] of names) if (c > 1) problems.push(`Two inputs are called “${n}”: give each one its own name.`);
+  for (const i of inputs) { if (i.kind === 'none' && !isWired(project, node, `show:${i.id}`)) problems.push(`“${i.name}”: ${i.problem}`); }
+  if (inputs.some((i) => !['button', 'none'].includes(i.kind)) && !inputs.some((i) => i.kind === 'button')) problems.push('The page has fields but no button: fields are sent when a button is pressed. Wire the right port of an I/O to a trigger (e.g. Start → Preview).');
+  const names = new Map(); for (const i of shown) names.set(i.name.toLowerCase(), (names.get(i.name.toLowerCase()) || 0) + 1);
+  for (const [n, c] of names) if (c > 1) problems.push(`Two buttons or fields are called “${n}”: give each one its own name.`);
   return {
     title: String(node.data?.appName || '').trim() || project.name || 'Web Interface', description: String(node.data?.description || '').trim(),
-    inputs: shown, problems,
+    inputs: shown, problems, pages: pagesOf(node), main: { name: str(node.data?.mainPage) },
     chapters: (() => { try { return orderNodes(project).filter((n) => n.type === 'video' || n.type === 'scene').map((n) => ({ id: n.id, title: nodeTitle(n) })); } catch { return []; } })(), // the Live Nodes tab: one chapter per video node, in timeline order
     improve: node.data?.improve === false ? null : { agents: listAgents().filter((a) => a.enabled !== false && a.producesScene).map((a) => ({ id: a.id, name: a.name })), models: ['haiku', 'sonnet', 'opus'], efforts: EFFORTS },
   };
@@ -124,6 +160,9 @@ export async function press(pid, nodeId, inputId) {
   return { status: 200, body: { ok: true, started: i.what } };
 }
 
+// a configured Default is a string in the node; deliver it as the type its field takes
+const defaultOf = (i) => (i.kind === 'number' && Number.isFinite(Number(i.default)) ? Number(i.default) : i.kind === 'boolean' ? i.default === true || i.default === 'true' : i.default);
+
 // The form was sent: { values: { <id>: value } }. Files: { name, data: <base64> }. Required inputs are checked here (with the input's name), the rest
 // (types, choices, file types) by the webhook code that delivers the values; its messages get the input's name instead of its id.
 const BAD_TEXT = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/; const FROM_FILE_MAX = 2 * 1024 * 1024; // characters that do not belong in a text file (binary data); the largest text a page may send from a file
@@ -132,18 +171,21 @@ export async function submit(pid, nodeId, body, receive) {
   const values = body && typeof body === 'object' && body.values && typeof body.values === 'object' && !Array.isArray(body.values) ? body.values : null;
   if (!values) return { status: 400, body: { ok: false, error: 'The body must be {"values": {...}}.' } };
   const data = cfg.inputs.filter((i) => i.kind !== 'button'); const errors = []; const hook = {};
+  // The page sends the changes of every page, but a button only insists on the required fields of its OWN page (without "button": on all of them)
+  const button = cfg.inputs.find((i) => i.kind === 'button' && i.id === body.button); const elsewhere = (i) => !!button && i.page !== button.page;
   for (const k of Object.keys(values)) if (!data.some((i) => i.id === k)) errors.push(`Unknown input “${k}”.`);
   for (const i of data) {
     let v = values[i.id]; const empty = v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
-    if (empty && i.default !== undefined && i.kind !== 'file') v = i.default;
-    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) { if (i.required) errors.push(`“${i.name}” is required.`); continue; }
+    const held = i.current !== undefined; // the target holds a value: leaving the field alone keeps it
+    if (empty && !held && i.default !== undefined && i.kind !== 'file') v = defaultOf(i);
+    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) { if (i.required && !held && !elsewhere(i)) errors.push(`“${i.name}” is required.`); continue; }
     if (i.kind === 'file') {
       if (!v || typeof v !== 'object' || typeof v.data !== 'string' || typeof v.name !== 'string') { errors.push(`“${i.name}” must be a file ({name, data}).`); continue; }
       hook[i.id] = v.data; hook[`${i.id}__type`] = path.extname(v.name).slice(1).toLowerCase();
     } else { if (i.fromFile && typeof v === 'string' && (v.length > FROM_FILE_MAX || BAD_TEXT.test(v))) { errors.push(`“${i.name}” must come from a plain text file (no binary data${v.length > FROM_FILE_MAX ? ', at most 2 MB' : ''}).`); continue; } hook[i.id] = v; }
   }
   if (errors.length) { addLog(pid, nodeId, { ok: false, status: 422, summary: errors[0] }); return { status: 422, body: { ok: false, errors } }; }
-  const r = await receive(pid, nodeId, hook);
+  const r = await receive(pid, nodeId, hook, new Set(data.filter((i) => i.current !== undefined || elsewhere(i)).map((i) => i.id)));
   if (r.body?.errors) r.body.errors = r.body.errors.map((m) => data.reduce((s, i) => s.split(`"${i.id}"`).join(`“${i.name}”`).split(`output "${i.id}"`).join(`“${i.name}”`), String(m)));
   return r;
 }
@@ -242,21 +284,23 @@ export function statusOf(pid) {
   return { busy: running.length > 0, running, video: pick(latestVideo(pid)), stamp: `${rev}:${ended}`, last, fixes: fixhistory.stamp(pid) };
 }
 
-// ---- the page and its API on the webhook listener. auth = the listener's token check; receive = webhookin.js receive()
+// ---- the page and its API on the webhook listener. auth = the editor's login (lib/auth.js) + the listener's token check; receive = webhookin.js receive()
 // The page may only talk to its own server: a generated page cannot send the token (or anything) elsewhere.
-const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+// frame-src blob: is for slide decks: they are agent-written, and framed from a blob: address so they cannot read this page's address (and its token).
+const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 // The Outputs page's data. An output set to "To file" carries no value: only the file made for it (lib/webfiles.js).
 function outputsForPage(project, node) {
   return resolveOutputs(project, node).filter((r) => r.kind !== 'none').map((r) => {
-    const o = (node.data?.outputs || []).find((x) => x?.id === r.id); const cfg = toFileOf(o); if (!cfg) return publicOf(r);
-    const base = { id: r.id, name: r.name, description: r.description, supplier: r.supplier }; let w;
+    const o = webIO(node.data).outputs.find((x) => x?.id === r.id); const cfg = toFileOf(o); const place = placeOf(project, node, o); if (!cfg || r.kind === 'live' || r.kind === 'player') return { ...publicOf(r), ...place, ...(r.kind === 'live' && o?.chat === true ? { chat: true } : {}) };
+    const base = { id: r.id, name: r.name, description: r.description, supplier: r.supplier, ...place }; let w;
     try { w = ensureFile(project, node, o, r); } catch (e) { return { ...base, kind: 'empty', note: `The file could not be made: ${String(e.message || e).slice(0, 120)}` }; }
     if (w.state === 'ready') return { ...base, kind: 'download', download: { name: w.name, size: w.size, auto: cfg.auto, del: cfg.del, ...(w.more ? { more: true } : {}) } };
     if (w.state === 'consumed') return { ...base, kind: 'download', download: { consumed: true, auto: cfg.auto, del: true } };
     return { ...base, kind: 'empty', note: r.note || 'Nothing to download yet.' };
   });
 }
+const CHAT_BOX = new URL('./vdesktop/chat-client.js', import.meta.url);
 export function mountWebapp(app, { auth, receive, json }) {
   const base = `${PREFIX}/:project/:node`;
   const gate = (q, res, next) => {
@@ -272,12 +316,12 @@ export function mountWebapp(app, { auth, receive, json }) {
     next();
   }, auth, gate, (q, res) => {
     res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': CSP, 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
-    res.send(fs.readFileSync(TEMPLATE, 'utf8'));
+    res.send(fs.readFileSync(TEMPLATE, 'utf8').replace('</head>', () => `${PAGE_SCRIPT}</head>`));
   });
   app.get(`${base}/api/config`, auth, gate, wrap(async (q, res) => { res.set('Cache-Control', 'no-store'); const { problems, ...cfg } = await configOf(q.webapp.project, q.webapp.node); res.json(cfg); }));
   app.get(`${base}/api/outputs`, auth, gate, wrap((q, res) => { res.set('Cache-Control', 'no-store'); res.json({ outputs: outputsForPage(q.webapp.project, q.webapp.node) }); }));
   app.get(`${base}/api/output/:out/file/:n`, auth, gate, wrap((q, res) => { // the file this output holds NOW (the page names an output and a position, never a path)
-    const cfgO = (q.webapp.node.data?.outputs || []).find((x) => x?.id === String(q.params.out));
+    const cfgO = webIO(q.webapp.node.data).outputs.find((x) => x?.id === String(q.params.out));
     if (toFileOf(cfgO)) { // "To file": the file written for this output, always as a download
       let w; try { w = ensureFile(q.webapp.project, q.webapp.node, cfgO, resolveOutputs(q.webapp.project, q.webapp.node).find((x) => x.id === cfgO.id)); } catch { w = null; }
       if (!w || w.state !== 'ready' || Number(q.params.n) !== 0) return res.status(404).json({ ok: false, error: 'There is no file for this output (any more).' });
@@ -288,8 +332,17 @@ export function mountWebapp(app, { auth, receive, json }) {
     const inline = q.query.download !== '1' && f.view !== 'none' ? 'inline' : 'attachment';
     res.sendFile(f.file, { dotfiles: 'allow', headers: { 'Content-Type': f.mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'Content-Disposition': `${inline}; filename*=UTF-8''${encodeURIComponent(f.name)}` } }, (err) => { if (err && !res.headersSent) res.status(404).json({ ok: false, error: 'That file could not be read.' }); });
   }));
+  app.get(`${base}/api/output/:out/live`, auth, gate, wrap((q, res) => { const o = outputById(q.webapp.project, q.webapp.node, String(q.params.out)); if (o?.kind !== 'live') return res.status(404).json({ ok: false, error: 'That output has no live picture.' }); streamLive(q.params.project, o.from, res); }));
+  // Writing to the agent steers a desktop with a terminal: only for an I/O that says so, and only the agent wired to it.
+  const agentOf = (q) => {
+    const id = String(q.params.out); const o = outputById(q.webapp.project, q.webapp.node, id); if (o?.kind !== 'live') throw Object.assign(new Error('There is no agent to talk to here.'), { status: 404 });
+    if (webIO(q.webapp.node.data).outputs.find((x) => x.id === id)?.chat !== true) throw Object.assign(new Error('The chat is not allowed on this page.'), { status: 403 }); return o.from;
+  };
+  app.get(`${base}/api/output/:out/chat`, auth, gate, wrap((q, res) => { res.set('Cache-Control', 'no-store'); res.json(chatOf(q.params.project, agentOf(q))); }));
+  app.post(`${base}/api/output/:out/chat`, auth, gate, json, wrap((q, res) => { res.json(writeChat(q.params.project, agentOf(q), q.body)); }));
+  app.get(`${base}/api/chat.js`, auth, gate, wrap((q, res) => { res.set({ 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' }); res.send(fs.readFileSync(CHAT_BOX, 'utf8')); }));
   app.post(`${base}/api/output/:out/downloaded`, auth, gate, json, wrap((q, res) => { // the page saved the file: "Delete when download successful" removes it from the project
-    const cfgO = (q.webapp.node.data?.outputs || []).find((x) => x?.id === String(q.params.out)); if (!cfgO) return res.status(404).json({ ok: false, error: 'No such output.' });
+    const cfgO = webIO(q.webapp.node.data).outputs.find((x) => x?.id === String(q.params.out)); if (!cfgO) return res.status(404).json({ ok: false, error: 'No such output.' });
     res.json({ ok: true, deleted: consume(q.webapp.project, q.webapp.node, cfgO, String(q.body?.name || '')) });
   }));
   app.get(`${base}/api/status`, auth, gate, wrap((q, res) => { res.set('Cache-Control', 'no-store'); res.json(statusOf(q.params.project)); }));

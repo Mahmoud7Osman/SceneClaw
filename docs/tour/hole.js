@@ -1,0 +1,15 @@
+// The ThreeD scene of the film: light really bends here. Every pixel follows its ray around the mass, step by step.
+import { WebGLRenderer, Scene, PerspectiveCamera, Mesh, PlaneGeometry, ShaderMaterial, Vector2 } from './three.js';
+const frag = `precision highp float; varying vec2 v; uniform float t; uniform vec2 a;
+float h(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+float n(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+vec3 sky(vec3 d){ vec2 p=vec2(atan(d.z,d.x)*26.,asin(clamp(d.y,-1.,1.))*42.); vec2 c=floor(p); float s=h(c); vec2 o=fract(p)-.5-(vec2(h(c+3.),h(c+7.))-.5)*.6; return vec3(1.,.9,.82)*smoothstep(.09,.0,length(o))*step(.86,s)*(s-.8)*4.+vec3(.05,.015,.03)*n(p*.09); }
+void main(){ float az=t*.16+a.x*.7, el=.17+.07*sin(t*.23)-a.y*.12; vec3 ro=11.5*vec3(cos(az)*cos(el),sin(el),sin(az)*cos(el)), f=normalize(-ro), r=normalize(cross(f,vec3(.12,1,0))), u=cross(r,f); vec3 d=normalize(f*1.75+r*v.x*1.78+u*v.y), p=ro; vec3 c=cross(p,d); float h2=dot(c,c); vec3 col=vec3(0); float al=1.; bool hit=false;
+ for(int i=0;i<130;i++){ float q=length(p); if(q<1.){ hit=true; break; } if(q>16.) break; float dt=clamp(q*.09,.04,.8); vec3 np=p+d*dt; d+=-1.5*h2*p/pow(q,5.)*dt;
+  if(p.y*np.y<0.){ vec3 e=mix(p,np,abs(p.y)/(abs(p.y)+abs(np.y))); float R=length(e); if(R>2.5&&R<7.4){ float w=1.9/pow(R,1.5), an=atan(e.z,e.x)+t*w*1.6; float s=n(vec2(R*5.,cos(an)*3.+7.))*.55+n(vec2(R*13.,sin(an)*5.))*.45; float g=smoothstep(2.5,3.,R)*smoothstep(7.4,4.2,R); float dop=1.+.62*dot(normalize(vec3(-e.z,0,e.x)),normalize(ro)*0.+normalize(cross(vec3(0,1,0),ro))*sign(dot(e,cross(vec3(0,1,0),ro)))*-1.)*.0+.55*dot(normalize(e),normalize(cross(vec3(0,1,0),ro))); vec3 k=mix(vec3(1.,.27,.07),vec3(1.,.86,.62),smoothstep(6.,2.6,R)); float o=g*(.35+s*.9); col+=al*k*o*pow(max(dop,.1),2.2)*1.7; al*=1.-clamp(o*.85,0.,1.); } }
+  p=np; if(al<.02) break; }
+ if(!hit) col+=al*sky(normalize(d)); col=1.-exp(-col*1.25); gl_FragColor=vec4(pow(col,vec3(.8)),1.); }`;
+export function makeHole(canvas) {
+  const gl = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }), scene = new Scene(), cam = new PerspectiveCamera(), m = new ShaderMaterial({ uniforms: { t: { value: 0 }, a: { value: new Vector2() } }, vertexShader: 'varying vec2 v; void main(){ v=position.xy; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: frag, depthTest: false }); const q = new Mesh(new PlaneGeometry(2, 2), m); q.frustumCulled = false; scene.add(q); let lw = 0;
+  return { again() { gl.render(scene, cam); const c = gl.getContext(); c.readPixels(0, 0, 1, 1, c.RGBA, c.UNSIGNED_BYTE, new Uint8Array(4)) }, draw(t, x = 0, y = 0) {     const w = Math.round(canvas.clientWidth * 1); if (w !== lw) { lw = w; gl.setSize(w, Math.round(canvas.clientHeight * 1), false) } m.uniforms.t.value = t; m.uniforms.a.value.set(x, y); gl.render(scene, cam); const c = gl.getContext(); c.readPixels(0, 0, 1, 1, c.RGBA, c.UNSIGNED_BYTE, new Uint8Array(4)) } };
+}

@@ -5,10 +5,14 @@ import { toast } from '../../lib/notify.jsx';
 import { copyText } from '../../lib/links.js';
 import Modal from '../Modal.jsx';
 import { qrMatrix } from '../../lib/qr.js';
+import { webIO } from '../../lib/graph.js';
+import { ask } from '../../lib/ask.jsx';
 
 const rid = () => Math.random().toString(36).slice(2, 8);
-const OKIND = { text: 'Text', number: 'Number', boolean: 'Yes / No', list: 'List', map: 'Key / value', files: 'File', empty: 'Waiting', none: 'Not wired' };
+const OKIND = { text: 'Text', number: 'Number', boolean: 'Yes / No', list: 'List', map: 'Key / value', files: 'File', live: 'Live screen', player: 'Live preview', empty: 'Waiting', none: 'Not wired' };
 const KIND = { button: 'Button', textarea: 'Text', text: 'Text', choice: 'Choice', boolean: 'Switch', number: 'Number', float: 'Decimal number', file: 'File upload', none: 'Not wired' };
+const PAGE_ICONS = ['file', 'sliders', 'play', 'film', 'mic', 'transcript', 'image', 'monitor', 'chart', 'folder', 'message', 'star', 'settings']; // drawn by NAV_ICON in backend/src/lib/webapp-template.html
+const MAIN_PAGE = 'Control Panel';
 const ago = (t) => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
 function CopyBtn({ text, label = 'Copy' }) {
   const [ok, setOk] = useState(false);
@@ -33,20 +37,21 @@ function QrBtn({ link }) {
 }
 const Sw = ({ checked, onChange, title, sub }) => (<label className="whx-sw"><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /><span>{title}{sub && <small>{sub}</small>}</span></label>);
 
-// Web Interface panel, named from the NODE's side: INPUTS (tab key 'outputs', data.outputs) are ports on the LEFT, fed by a Variable or a sub-node's give port: the page shows them.
-// OUTPUTS (tab key 'inputs', data.inputs) are ports on the RIGHT, wired to a trigger / field: what the page sends into the workflow. The generated page keeps its own words (its Inputs / Outputs pages).
+// Web Interface panel. I/O: one card per row of the node. Its RIGHT port (entry in data.inputs) makes it a button or field, its LEFT port (entry in data.outputs)
+// makes the page show what a node holds; each side's settings are there only while that side is wired. Name, description and page belong to both.
 // Open: the links to the page (one fixed dashboard template). Connect: the address + token. Activity: what the page did.
 export default function WebAppSection({ project, node, update, save }) {
-  const d = node.data; const inputs = d.inputs || []; const outputs = d.outputs || []; const on = d.enabled !== false;
-  const [tab, setTab] = useState('outputs'); const [doc, setDoc] = useState(null); const [log, setLog] = useState([]); const [err, setErr] = useState(''); const [show, setShow] = useState(false);
+  const d = node.data; const { inputs, outputs } = useMemo(() => webIO(d), [d.inputs, d.outputs]); const on = d.enabled !== false;
+  const [tab, setTab] = useState('io'); const [doc, setDoc] = useState(null); const [log, setLog] = useState([]); const [err, setErr] = useState(''); const [show, setShow] = useState(false);
 
   // The document comes from the server, built from the editor's CURRENT nodes (unsaved edits included): this node, what it is wired to, and the wires.
   const payload = useMemo(() => {
     const out = project.edges.filter((e) => e.source === node.id && String(e.sourceHandle).startsWith('out:')); const ids = new Set(out.map((e) => e.target));
     const vars = [...ids].filter((id) => project.nodes.find((n) => n.id === id)?.type === 'variable'); // a Variable takes the type of the input it feeds: include what it feeds
     const shows = project.edges.filter((e) => e.target === node.id && String(e.targetHandle).startsWith('show:')); for (const e of shows) ids.add(e.source); // the nodes feeding the outputs
+    const screens = project.edges.filter((e) => e.targetHandle === 'input' && ids.has(e.target) && project.nodes.find((n) => n.id === e.target)?.type === 'previewscreen'); for (const e of screens) ids.add(e.source); // what a Preview Screen shows
     const vEdges = project.edges.filter((e) => vars.includes(e.source) && e.sourceHandle === 'value'); for (const e of vEdges) ids.add(e.target);
-    return { nodes: [{ id: node.id, type: node.type, position: node.position, data: d }, ...project.nodes.filter((n) => ids.has(n.id)).map((n) => ({ id: n.id, type: n.type, position: n.position, data: n.data }))], edges: [...out, ...shows, ...vEdges, ...project.edges.filter((e) => ids.has(e.target) && e.target !== node.id && vars.includes(e.target))] };
+    return { nodes: [{ id: node.id, type: node.type, position: node.position, data: d }, ...project.nodes.filter((n) => ids.has(n.id)).map((n) => ({ id: n.id, type: n.type, position: n.position, data: n.data }))], edges: [...out, ...shows, ...screens, ...vEdges, ...project.edges.filter((e) => ids.has(e.target) && e.target !== node.id && vars.includes(e.target))] };
   }, [project.nodes, project.edges, node.id, node.type, node.position, d]);
   const sig = JSON.stringify(payload);
   const load = () => api.webappDoc(project.id, node.id, payload).then((r) => { if (r.error) throw new Error(r.error); setDoc(r.doc); setLog(r.log || []); setErr(''); }).catch((e) => setErr(e.message));
@@ -54,8 +59,21 @@ export default function WebAppSection({ project, node, update, save }) {
   useEffect(() => { if (tab !== 'activity') return undefined; const t = setInterval(load, 3000); return () => clearInterval(t); }, [tab, sig]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
-  const setI = (id, patch) => update({ inputs: inputs.map((i) => (i.id === id ? { ...i, ...patch } : i)) });
-  const setO = (id, patch) => update({ outputs: outputs.map((o) => (o.id === id ? { ...o, ...patch } : o)) });
+  const change = (list, id, patch) => list.map((x) => (x.id === id ? { ...x, ...patch } : x));
+  const setI = (id, patch) => update({ inputs: change(inputs, id, patch), outputs }); // the right side
+  const setO = (id, patch) => update({ inputs, outputs: change(outputs, id, patch) }); // the left side
+  const setIO = (id, patch) => update({ inputs: change(inputs, id, patch), outputs: change(outputs, id, patch) }); // name, description, page
+  const sends = (id) => project.edges.some((e) => e.source === node.id && e.sourceHandle === `out:${id}`); const shows = (id) => project.edges.some((e) => e.target === node.id && e.targetHandle === `show:${id}`);
+  const pages = d.pages || []; const mainName = (d.mainPage || '').trim() || MAIN_PAGE;
+  const setP = (id, patch) => update({ pages: pages.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
+  const moveP = (at, by) => { const l = [...pages]; const [x] = l.splice(at, 1); l.splice(at + by, 0, x); update({ pages: l }); };
+  const off = ({ page, ...x }, id) => (page === id || !page ? x : { ...x, page }); // back to the main page
+  const dropP = (id) => update({ pages: pages.filter((p) => p.id !== id), inputs: inputs.map((i) => off(i, id)), outputs: outputs.map((o) => off(o, id)) });
+  const dropIO = (id) => update({ inputs: inputs.filter((y) => y.id !== id), outputs: outputs.filter((y) => y.id !== id).map(({ link, ...o }) => (link && link !== id ? { ...o, link } : o)) }); // what was shown under it stands on its own again
+  const linkOf = (o) => (sends(o.id) ? null : inputs.find((i) => i.id === o.link && sends(i.id))); // the other I/O it is shown under
+  const pageOf = (x) => pages.find((p) => p.id === x.page); const count = (id) => inputs.filter((i, at) => (pageOf(linkOf(outputs[at]) || i)?.id || '') === id).length;
+  const pagePick = (x) => (pages.length ? <label style={{ gridColumn: '1 / -1' }}><span>Page</span><select value={pageOf(x)?.id || ''} onChange={(e) => setIO(x.id, { page: e.target.value || undefined })}><option value="">{mainName}</option>{pages.map((p) => <option key={p.id} value={p.id}>{p.name || 'Page'}</option>)}</select></label> : null);
+  const nameOf = (x) => x.name || 'no name yet';
   const oinfo = (id) => doc?.outputs?.find((o) => o.id === id); // what the output shows (its kind comes from what feeds it)
   const info = (id) => doc?.inputs?.find((i) => i.id === id); // what the server made of it (its kind comes from what it is wired to)
   const wired = doc?.inputs?.filter((i) => i.kind !== 'none').length || 0;
@@ -71,62 +89,73 @@ export default function WebAppSection({ project, node, update, save }) {
     </div>
     <Sw checked={on} onChange={(v) => update({ enabled: v })} title="Serve this web interface" sub="Off: the page and its API answer 503." />
     <Sw checked={d.improve !== false} onChange={(v) => update({ improve: v })} title="Suggest Changes and Auto Fix on the Home page" sub="Lets people with the link change the whole video (like the Video section’s whole-video tools) from the page. Off: the two buttons are hidden." />
-    <div className="whx-tabs">{[['outputs', `Inputs${outputs.length ? ` · ${outputs.length}` : ''}`], ['inputs', `Outputs${inputs.length ? ` · ${inputs.length}` : ''}`], ['page', 'Open'], ['connect', 'Connect'], ['activity', 'Activity']].map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}</div>
+    <div className="whx-tabs wa-tabs">{[['io', `I/O${inputs.length ? ` ${inputs.length}` : ''}`], ['pages', `Pages${pages.length ? ` ${pages.length + 1}` : ''}`], ['page', 'Open'], ['connect', 'Connect'], ['activity', 'Activity']].map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}</div>
 
-    {tab === 'inputs' && <div className="whx-pane">
-      <div className="whx-info">Each output is a port on the <b>right</b> of the node. <b>Wire it to a trigger</b> (Start → Preview / Bulk Preview / Render, a tool's Trigger) and it becomes a <b>button</b> on the page. <b>Wire it to a Prompt / Context input, a tool option or a Media / Assets input</b> and it becomes a <b>field</b>, typed by what it feeds.</div>
-      {doc?.problems?.map((p, i) => <div className="whx-warn" key={i}>{p}</div>)}
-      {inputs.length === 0 && <div className="muted small">No outputs yet.</div>}
-      {inputs.map((i) => { const x = info(i.id); const kind = x?.kind || 'none'; const isData = !['button', 'none'].includes(kind); return (
+    {tab === 'io' && <div className="whx-pane">
+      <div className="whx-info">Each I/O is one row on the node, with a port on both sides. Wire what you need; a side without a wire is not on the page. <b>Right port:</b> wired to a <b>trigger</b> (Start → Preview / Bulk Preview / Render, a tool's Trigger) it is a <b>button</b>; wired to a Prompt / Context input, a tool option or a Media / Assets input it is a <b>field</b>, typed by what it feeds. <b>Left port:</b> the page shows, in the same card, what a node holds <b>right now</b>, and updates it while the project runs. Wire a <b>Variable</b> (any type), the <b>give</b> port of a Prompt, Context, Transcript, Media, Assets, Examples, Skill or Background Track node, a <b>Preview Screen</b>, or a <b>Virtual Desktop Agent</b> (live preview) to it. A tool's result goes in through the sub-node it delivers to (e.g. a Media node). The page has no Send button: its fields are sent when a <b>button</b> is pressed.</div>
+      {doc?.problems?.filter((p) => !inputs.some((i) => !sends(i.id) && p.startsWith(`“${i.name || 'Input'}”`))).map((p, i) => <div className="whx-warn" key={i}>{p}</div>)}
+      {inputs.length === 0 && <div className="muted small">No I/Os yet.</div>}
+      {inputs.map((i, at) => { const o = outputs[at]; const right = sends(i.id), left = shows(i.id); const x = right ? info(i.id) : null, w = left ? oinfo(i.id) : null;
+        const kind = x?.kind || 'none'; const isData = right && !['button', 'none'].includes(kind); const okind = w?.kind || 'none'; const label = okind === 'files' ? (w.count > 1 ? `${w.count} files` : ({ image: 'Image', video: 'Video', audio: 'Audio' })[w.files?.[0]?.view] || 'File') : OKIND[okind] || okind;
+        const under = linkOf(o); const mine = right ? outputs.filter((y) => linkOf(y)?.id === i.id) : []; return (
         <div className="whx-fld" key={i.id}>
           <div className="whx-fld-h">
-            <input className="grow" value={i.name || ''} placeholder="Name shown on the page" onChange={(e) => setI(i.id, { name: e.target.value })} />
-            <span className={`wa-kind ${kind}`} title={x?.what ? `Sends: ${x.what.join(', ')}` : x?.target ? `Feeds: ${x.target}` : x?.problem || ''}>{kind === 'number' && x?.float ? KIND.float : KIND[kind] || kind}</span>
-            <button className="ghost mini" title="Remove this output" onClick={() => update({ inputs: inputs.filter((y) => y.id !== i.id) })}><Icon name="trash" /></button>
+            <input className="grow" value={i.name || ''} placeholder="Name shown on the page" onChange={(e) => setIO(i.id, { name: e.target.value })} />
+            <button className="ghost mini" title="Remove this I/O" onClick={() => dropIO(i.id)}><Icon name="trash" /></button>
           </div>
-          <input value={i.description || ''} placeholder="Description (shown under it on the page)" onChange={(e) => setI(i.id, { description: e.target.value })} />
-          {kind === 'button' && x.what?.length > 0 && <div className="muted small">Pressing it sends: {x.what.join(' · ')}</div>}
-          {isData && <>
-            {x.target && <div className="muted small">Feeds: {x.target}{x.options ? ` · ${x.options.length} choice${x.options.length === 1 ? '' : 's'}` : ''}{x.accept ? ` · ${x.accept.join(', ')}` : ''}</div>}
-            {x.note && <div className="whx-warn">{x.note}</div>}
-            <div className="whx-2">
+          <input value={i.description || ''} placeholder="Description (shown under it on the page)" onChange={(e) => setIO(i.id, { description: e.target.value })} />
+          {under ? pages.length > 0 && <div className="muted small">On the page “{pageOf(under)?.name || mainName}”, with “{nameOf(under)}”.</div> : pages.length > 0 && <div className="whx-2">{pagePick(i)}</div>}
+          {!right && !left && <div className="muted small">Not wired yet, so not on the page. Wire its <b>right</b> port to make it a button or a field, its <b>left</b> port to show something.</div>}
+          {right && <div className="wa-side">
+            <div className="wa-side-h"><span className={`wa-kind ${kind}`} title={x?.problem || ''}>{!doc ? '…' : kind === 'number' && x?.float ? KIND.float : KIND[kind] || kind}</span><span className="muted small">{x?.what?.length ? `Pressing it sends: ${x.what.join(' · ')}` : x?.target ? `Feeds: ${x.target}${x.options ? ` · ${x.options.length} choice${x.options.length === 1 ? '' : 's'}` : ''}${x.accept ? ` · ${x.accept.join(', ')}` : ''}` : ''}</span></div>
+            {isData && x.note && <div className="whx-warn">{x.note}</div>}
+            {isData && <div className="whx-2">
               <label className="whx-sw" style={{ alignItems: 'center' }}><input type="checkbox" checked={x.required} onChange={(e) => setI(i.id, { required: e.target.checked })} /><span>Required</span></label>
               {x.canPick && <label><span>Files</span><select value={x.fileMode || 'upload'} onChange={(e) => setI(i.id, { fileMode: e.target.value })}><option value="upload">Upload a new file</option><option value="pick">Pick an existing file</option></select></label>}
               {['textarea', 'text', 'number'].includes(kind) && <label className="whx-sw" style={{ alignItems: 'center' }} title="The page asks for a text file (.txt, .md, .csv, .json… any plain text file) instead of a typing box, and the text inside it becomes the value. Binary files are refused."><input type="checkbox" checked={i.fromFile === true} onChange={(e) => setI(i.id, { fromFile: e.target.checked })} /><span>From file<small>the page picks a text file; its text is the value</small></span></label>}
-              {!x.canPick && kind !== 'file' && i.fromFile !== true && <label><span>Default</span><input value={i.default ?? ''} placeholder="(none)" onChange={(e) => setI(i.id, { default: e.target.value })} /></label>}
-            </div></>}
-        </div>); })}
-      <button className="whx-add" onClick={() => update({ inputs: [...inputs, { id: rid(), name: '', description: '' }] })}>+ Add an output</button>
-      <div className="muted small">There is no Send button: the page sends its fields when a <b>button</b> output is pressed, then starts what that button is wired to.</div>
-    </div>}
-
-    {tab === 'outputs' && <div className="whx-pane">
-      <div className="whx-info">Each input is a port on the <b>left</b> of the node (the outputs are on the right). Wire a <b>Variable</b> (any type: text, number, true/false, list, key/value or a file), or the <b>give</b> port of a <b>Prompt, Context, Transcript, Media, Assets, Examples, Skill or Background Track</b> node, to it: the page's <b>Outputs</b> page shows what that node holds <b>right now</b> (text, numbers, lists, images, audio, video, downloads) and updates by itself while the project runs. A tool's result goes in through the sub-node it delivers to (e.g. a Media node), then on to the output.</div>
-      {outputs.length === 0 && <div className="muted small">No inputs yet.</div>}
-      {outputs.map((o) => { const x = oinfo(o.id); const kind = x?.kind || 'none'; const label = kind === 'files' ? (x.count > 1 ? `${x.count} files` : x.files?.[0]?.view === 'image' ? 'Image' : x.files?.[0]?.view === 'video' ? 'Video' : x.files?.[0]?.view === 'audio' ? 'Audio' : 'File') : OKIND[kind] || kind; return (
-        <div className="whx-fld" key={o.id}>
-          <div className="whx-fld-h">
-            <input className="grow" value={o.name || ''} placeholder="Name shown on the page" onChange={(e) => setO(o.id, { name: e.target.value })} />
-            <span className={`wa-kind ${kind}`} title={x?.supplier ? `Shows: ${x.supplier}` : x?.note || ''}>{label}</span>
-            <button className="ghost mini" title="Remove this input" onClick={() => update({ outputs: outputs.filter((y) => y.id !== o.id) })}><Icon name="trash" /></button>
-          </div>
-          <input value={o.description || ''} placeholder="Description (shown under it on the page)" onChange={(e) => setO(o.id, { description: e.target.value })} />
-          {x?.supplier && <div className="muted small">Shows: {x.supplier}{x.kind === 'files' && x.files?.length ? ` · ${x.files.map((f) => f.name).join(', ')}` : ''}</div>}
-          {x && (x.kind === 'none' || x.kind === 'empty') && x.note && <div className="whx-warn">{x.note}</div>}
-          <label className="whx-sw" style={{ alignItems: 'center' }} title="The page does not show the value: it offers it as a download. The value is saved as a file in Files → Media → “Web Interface . <name>”."><input type="checkbox" checked={o.toFile === true} onChange={(e) => setO(o.id, { toFile: e.target.checked })} /><span>To file<small>a download button instead of the value</small></span></label>
-          {o.toFile === true && <div className="whx-2">
-            <label><span>File name <span className="muted">(with its extension)</span></span><input value={o.fileName || ''} placeholder={x?.kind === 'files' ? 'e.g. result.mp4 (empty = the output’s name)' : 'e.g. report.md (empty = the output’s name, .txt)'} onChange={(e) => setO(o.id, { fileName: e.target.value })} /></label>
+              <label className="whx-sw" style={{ alignItems: 'center' }} title="The page shows what the connected node holds now, and sends the field only when the visitor changes it. Off: the page cannot read it."><input type="checkbox" checked={i.showCurrent !== false} onChange={(e) => setI(i.id, { showCurrent: e.target.checked })} /><span>Show current value<small>anyone with the link can read it</small></span></label>
+              {!x.canPick && kind !== 'file' && i.fromFile !== true && <label title="Used when the connected node holds no value (or current values are not shown)"><span>Default</span><input value={i.default ?? ''} placeholder="(none)" onChange={(e) => setI(i.id, { default: e.target.value })} /></label>}
+            </div>}
+          </div>}
+          {left && <div className="wa-side">
+            <div className="wa-side-h"><span className={`wa-kind ${okind}`} title={w?.note || ''}>{!doc ? '…' : label}</span><span className="muted small">{w?.supplier ? `Shows: ${w.supplier}${w.kind === 'files' && w.files?.length ? ` · ${w.files.map((f) => f.name).join(', ')}` : ''}` : ''}</span></div>
+            {(okind === 'none' || okind === 'empty') && w?.note && <div className="whx-warn">{w.note}</div>}
+            {!right && inputs.some((y) => y.id !== i.id && sends(y.id)) && <div className="whx-2"><label><span>Show under</span><select value={under?.id || ''} onChange={(e) => setO(i.id, { link: e.target.value || undefined })}><option value="">On its own (last)</option>{inputs.filter((y) => y.id !== i.id && sends(y.id)).map((y) => <option key={y.id} value={y.id}>{info(y.id)?.kind === 'button' ? 'Button: ' : ''}{nameOf(y)}</option>)}</select></label></div>}
+          {okind === 'live' && <label className="whx-sw" style={{ alignItems: 'center' }} title="The page gets the chat with this agent, under its screen and beside it in View large: messages, Stop & send, Finish and the two waiting switches."><input type="checkbox" checked={o.chat === true} onChange={(e) => setO(o.id, { chat: e.target.checked })} /><span>Allow chat<small>anyone with the link can tell the agent what to do on its desktop</small></span></label>}
+          {!['live', 'player'].includes(okind) && <label className="whx-sw" style={{ alignItems: 'center' }} title="The page does not show the value: it offers it as a download. The value is saved as a file in Files → Media → “Web Interface . <name>”."><input type="checkbox" checked={o.toFile === true} onChange={(e) => setO(o.id, { toFile: e.target.checked })} /><span>To file<small>a download button instead of the value</small></span></label>}
+          {o.toFile === true && !['live', 'player'].includes(okind) && <div className="whx-2">
+            <label><span>File name <span className="muted">(with its extension)</span></span><input value={o.fileName || ''} placeholder={w?.kind === 'files' ? 'e.g. result.mp4 (empty = its name)' : 'e.g. report.md (empty = its name, .txt)'} onChange={(e) => setO(o.id, { fileName: e.target.value })} /></label>
             <label className="whx-sw" style={{ alignItems: 'center' }}><input type="checkbox" checked={o.autoDownload === true} onChange={(e) => setO(o.id, { autoDownload: e.target.checked })} /><span>Auto download<small>the page downloads it as soon as it is ready</small></span></label>
             <label className="whx-sw" style={{ alignItems: 'center' }} title="After the page downloaded the file successfully, it is deleted from this project (never from the visitor's downloads). A new file is made when the value changes."><input type="checkbox" checked={o.deleteAfter === true} onChange={(e) => setO(o.id, { deleteAfter: e.target.checked })} /><span>Delete when download successful<small>removes it from the project's files</small></span></label>
-            <div className="muted small">Saved in Files → Media → <b>Web Interface . {d.appName || project.name}</b> as <b>{(o.fileName || '').trim() ? (() => { const n = (o.fileName || '').trim(); const m = /(\.[A-Za-z0-9]{1,16})$/.exec(n); return m ? `${n.slice(0, -m[1].length)}_xxxxxx${m[1]}` : `${n}_xxxxxx`; })() : 'name_xxxxxx.txt'}</b> (xxxxxx = a random slug; the extension is kept).{x?.kind === 'files' && x.count > 1 ? ' This output holds several files: only the first is offered.' : ''}</div>
+            <div className="muted small">Saved in Files → Media → <b>Web Interface . {d.appName || project.name}</b> as <b>{(o.fileName || '').trim() ? (() => { const n = (o.fileName || '').trim(); const m = /(\.[A-Za-z0-9]{1,16})$/.exec(n); return m ? `${n.slice(0, -m[1].length)}_xxxxxx${m[1]}` : `${n}_xxxxxx`; })() : 'name_xxxxxx.txt'}</b> (xxxxxx = a random slug; the extension is kept).{w?.kind === 'files' && w.count > 1 ? ' It holds several files: only the first is offered.' : ''}</div>
           </div>}
+          </div>}
+          {mine.length > 0 && <div className="wa-res"><span className="muted small">Also shown under it</span>{mine.map((y) => <span className="wa-chip" key={y.id}>{nameOf(y)}<button title="Show it on its own again" aria-label={`Unlink ${nameOf(y)}`} onClick={() => setO(y.id, { link: undefined })}>×</button></span>)}</div>}
         </div>); })}
-      <button className="whx-add" onClick={() => update({ outputs: [...outputs, { id: rid(), name: '', description: '' }] })}>+ Add an input</button>
-      <div className="muted small">Inputs are read-only: the page only displays them. The page lists them under its Outputs menu entry, which appears once at least one is wired.</div>
+      <button className="whx-add" onClick={() => { const row = { id: rid(), name: '', description: '' }; update({ inputs: [...inputs, row], outputs: [...outputs, { ...row }] }); }}>+ Add new I/O</button>
+    </div>}
+
+    {tab === 'pages' && <div className="whx-pane">
+      <div className="whx-info">These are the entries of the web page's menu, below Home and Progress Graph. All I/Os share one page; <b>add pages</b> to split them up, then choose the page of each one in the <b>I/O</b> tab. A button sends every change made on the page, and asks only for the required fields of its own page.</div>
+      <div className="whx-fld"><div className="whx-fld-h"><Icon name="sliders" size={15} /><input className="grow" value={d.mainPage || ''} placeholder={MAIN_PAGE} aria-label="Name of the first page" onChange={(e) => update({ mainPage: e.target.value })} /><span className="muted small wa-n">{count('')} I/O</span></div>
+        {pages.length > 0 && !count('') && <div className="muted small">Nothing is on it, so the menu leaves it out.</div>}</div>
+      {pages.map((p, at) => (
+        <div className="whx-fld" key={p.id}>
+          <div className="whx-fld-h">
+            <input className="grow" value={p.name || ''} placeholder="Name in the menu" onChange={(e) => setP(p.id, { name: e.target.value })} />
+            <button className="ghost mini" title="Move up" disabled={!at} onClick={() => moveP(at, -1)}><Icon name="up" /></button>
+            <button className="ghost mini" title="Move down" disabled={at === pages.length - 1} onClick={() => moveP(at, 1)}><Icon name="down" /></button>
+            <button className="ghost mini" title="Remove this page (what is on it moves to the first page)" onClick={() => dropP(p.id)}><Icon name="trash" /></button>
+          </div>
+          <input value={p.description || ''} placeholder="Description (shown under its title)" onChange={(e) => setP(p.id, { description: e.target.value })} />
+          <div className="wa-icons" role="radiogroup" aria-label="Icon">{PAGE_ICONS.map((k) => <button key={k} role="radio" aria-checked={(p.icon || 'file') === k} aria-label={k} title={k} className={(p.icon || 'file') === k ? 'on' : ''} onClick={() => setP(p.id, { icon: k })}><Icon name={k} size={15} /></button>)}</div>
+          <div className="muted small">{count(p.id) ? `${count(p.id)} I/O on it` : 'Nothing on it yet'}</div>
+        </div>))}
+      <button className="whx-add" onClick={() => update({ pages: [...pages, { id: rid(), name: '', description: '', icon: 'file' }] })}>+ Add a page</button>
     </div>}
 
     {tab === 'page' && <div className="whx-pane wa-page">
-      <div className="muted small">The page is a ready-made dashboard (light / dark switch, works on a phone) that builds its controls from this node's outputs and its name from the project, so changing them needs no update. Nothing has to be created: it is always available while this node is on.</div>
+      <div className="muted small">The page is a ready-made dashboard (light / dark switch, works on a phone) that builds its controls from this node's I/Os and its name from the project, so changing them needs no update. Nothing has to be created: it is always available while this node is on.</div>
       {link && <><div className="whx-h">Open it</div>
         <div className="wa-links"><div className="wa-link"><code title={link}>{link}</code><button className="mini" onClick={() => window.open(link, '_blank', 'noopener')}>Open</button><CopyBtn text={link} /><QrBtn link={link} /></div>
           {doc.lan?.map((u) => <div className="wa-link" key={u}><code title={u}>{u}</code><CopyBtn text={u} label="Copy" /><QrBtn link={u} /></div>)}</div>
@@ -140,11 +169,11 @@ export default function WebAppSection({ project, node, update, save }) {
       <div className="whx-h">Access token</div>
       <div className="whx-token"><code className="grow ellipsis">{doc ? (show ? doc.token : '•'.repeat(32)) : '…'}</code>
         <button className="mini" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>{doc && <CopyBtn text={doc.token} />}
-        <button className="mini" title="Invalidates every link made with the old token" onClick={async () => { if (confirm('Generate a new token? Existing links stop working.')) { try { await api.webappToken(project.id, node.id); load(); } catch (e) { toast('Could not make a new token', e.message, 'error'); } } }}>New token</button></div>
+        <button className="mini" title="Invalidates every link made with the old token" onClick={async () => { if (await ask('Make a new token?', { text: 'Links made with the old one stop working.', ok: 'Make a new token', danger: true })) { try { await api.webappToken(project.id, node.id); load(); } catch (e) { toast('Could not make a new token', e.message, 'error'); } } }}>New token</button></div>
       <div className="muted small">The token is part of the page's link (<code>?reverse_proxy=…</code>) and is sent with every request the page makes. Treat the link like a password. A new token invalidates the old links.</div>
       <div className="whx-h">API</div>
       {doc && <div className="whx-code-box"><div className="whx-code-h"><span className="muted small">What the page calls (Bearer token)</span></div>
-        <pre className="whx-pre">{`GET  …/api/config\nPOST …/api/submit        {"values": {"<output id>": value}}\nPOST …/api/press/<output id>\nGET  …/api/status\nGET  …/api/video`}</pre></div>}
+        <pre className="whx-pre">{`GET  …/api/config\nPOST …/api/submit        {"values": {"<I/O id>": value}, "button": "<I/O id>" (optional)}\nPOST …/api/press/<I/O id>\nGET  …/api/status\nGET  …/api/video`}</pre></div>}
     </div>}
 
     {tab === 'activity' && <div className="whx-pane">

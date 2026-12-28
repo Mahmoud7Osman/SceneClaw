@@ -4,6 +4,7 @@ import { api } from '../lib/api.js';
 import { toast } from '../lib/notify.jsx';
 import Modal from './Modal.jsx';
 import LivePreview from './LivePreview.jsx';
+import { ask, askText } from '../lib/ask.jsx';
 
 // SceneClaw clips saved in Global. onPick(clip) adds one to the timeline.
 // kind: 'clips' = timeline clips (default), 'templates' = saved Template nodes (they never show up as timeline clips)
@@ -13,8 +14,8 @@ export default function ClipsList({ onPick, version = 0, kind = 'clips', project
   const [own, setClips] = useState(null); const [pv, setPv] = useState(null); const clips = items ? items.filter((c) => !!c.template === tpl) : own;
   const load = () => (items ? onChanged?.() : api.clips().then((l) => setClips(l.filter((c) => !!c.template === tpl))).catch(() => setClips([])));
   useEffect(() => { if (!items) load(); }, [version]);
-  const rename = async (c) => { const n = prompt('Rename clip', c.name); if (n && n.trim()) { try { await api.renameClip(c.id, n.trim()); load(); } catch (e) { toast('Could not rename', e.message, 'error'); } } };
-  const del = async (c) => { if (!confirm(`Delete the clip “${c.name}”? Projects that already added it keep their copy.`)) return; try { await api.deleteClip(c.id); toast('Clip deleted', c.name); load(); } catch (e) { toast('Could not delete', e.message, 'error'); } };
+  const rename = async (c) => { const n = await askText('Rename clip', { value: c.name, ok: 'Rename' }); if (n && n.trim()) { try { await api.renameClip(c.id, n.trim()); load(); } catch (e) { toast('Could not rename', e.message, 'error'); } } };
+  const del = async (c) => { if (!(await ask(`Delete “${c.name}”?`, { text: 'Projects that already added it keep their copy.', ok: 'Delete', danger: true }))) return; try { await api.deleteClip(c.id); toast('Clip deleted', c.name); load(); } catch (e) { toast('Could not delete', e.message, 'error'); } };
   if (!clips) return <div className="muted small">Loading…</div>;
   if (!clips.length) return <div className="muted small">{tpl ? 'No saved templates yet. Open a Template node and use “Save to Global”.' : 'No SceneClaw clips yet. Open a node that has a scene and use “Save as SceneClaw clip”.'}</div>;
   return (<><div className="col" style={{ display: 'grid', gap: 6 }}>{clips.map((c) => (

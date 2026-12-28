@@ -13,6 +13,7 @@ import { getTool as getToolbox } from './toolbox.js';
 import { getAgent } from './agents.js';
 import { restProfiles } from './voicebox.js';
 import { FISH_MODELS, voiceChoices, fishVoiceId } from './fish.js';
+import { machineChoices, machineId } from './vdesktop/machines.js';
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const OPT_PREFIX = 'opt:';
@@ -62,6 +63,7 @@ export async function choicesFor(pid, opt) {
   if (opt.source === 'efforts') return { values: EFFORTS };
   if (opt.source === 'template-engines') return { values: ['remotion', 'hyperframes'] };
   if (opt.source === 'fish-models') return { values: FISH_MODELS };
+  if (opt.source === 'machines') return { values: machineChoices(), map: machineId }; // the recorder's saved desktops: shown by name, stored as the id
   if (opt.source === 'fish-voices') { const v = await voiceChoices(); return { values: v.values, map: fishVoiceId, note: v.note }; } // your Fish Audio voices (GET /model?self=true): shown by title, stored as the voice ID
   if (opt.source === 'ratios') return { values: START_RATIOS, map: (x) => (x === 'source' ? '' : x) };
   if (opt.source.startsWith('models:')) { const t = getToolbox(opt.source.slice(7)) || getAgent(opt.source.slice(7)); return { values: (t?.models || [{ id: 'haiku' }, { id: 'sonnet' }, { id: 'opus' }]).map((m) => m.id) }; }
@@ -173,7 +175,7 @@ export function variableTarget(project, node, lock) {
   return { kind: 'option', node, opt, label };
 }
 // the values a Variable may take (for its dropdown): a choice -> the locked input's list (live) or its own; a file -> the existing files
-const LIVE_SOURCES = /^(voices|tones|efforts|ratios|models:[\w-]+)$/;
+const LIVE_SOURCES = /^(voices|tones|efforts|ratios|machines|models:[\w-]+)$/;
 export async function variableChoices(project, node, canvasSource = '') {
   let lock = lockOf(project, node);
   if (canvasSource && LIVE_SOURCES.test(canvasSource) && (!lock || lock.type !== 'choice')) lock = { type: 'choice', key: `choice:${canvasSource}`, source: canvasSource, label: null }; // wired on the canvas, not saved yet
@@ -192,6 +194,7 @@ function mapChoice(pid, o, v) {
   if (o.source === 'tones') return v === 'neutral' ? '' : tones(pid).get(v) ?? v;
   if (o.source === 'ratios') return v === 'source' ? '' : v;
   if (o.source === 'fish-voices') return fishVoiceId(v);
+  if (o.source === 'machines') return machineId(v);
   return v;
 }
 // Push every Variable's value into the inputs its "value" port is wired to (a value that is empty leaves the input as it is). Inside engine.mutate() or on a draft.

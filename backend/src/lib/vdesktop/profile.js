@@ -6,10 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { chromiumBin } from './desktop.js';
+import { localData } from './dirs.js';
 
-// Where sign-ins and your desktop's files are kept. Normally outside the data home. The Docker image puts them on the /data volume
-// (SCENECLAW_VDESKTOP_DATA), so they survive a new container; agents' file tools are then refused that folder (claude.js).
-export const localData = () => process.env.SCENECLAW_VDESKTOP_DATA || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'sceneclaw');
+export { localData };
 export const profileDir = (projectId) => path.join(process.env.SCENECLAW_VDESKTOP_PROFILES || path.join(localData(), 'browser-profiles'), String(projectId).replace(/[^\w.-]/g, '_'));
 // the browser has really run with it (preparing a profile alone does not count)
 export const hasProfile = (projectId) => ['Cookies', 'Network/Cookies'].some((f) => fs.existsSync(path.join(profileDir(projectId), 'Default', f)));
@@ -24,8 +23,12 @@ export function profilePid(projectId) {
 }
 export const profileInUse = (projectId) => !!profilePid(projectId);
 export function prepareProfile(projectId) {
-  const dir = profileDir(projectId); const def = path.join(dir, 'Default'); fs.mkdirSync(def, { recursive: true, mode: 0o700 });
-  if (profileInUse(projectId)) return dir;
+  const dir = profileDir(projectId); fs.mkdirSync(path.join(dir, 'Default'), { recursive: true, mode: 0o700 });
+  return profileInUse(projectId) ? dir : prepareBrowser(dir);
+}
+// makes a profile folder ready for a browser that keeps its sign-ins (a project's, or a machine's)
+export function prepareBrowser(dir) {
+  const def = path.join(dir, 'Default'); fs.mkdirSync(def, { recursive: true, mode: 0o700 });
   for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) fs.rmSync(path.join(dir, f), { force: true }); // left over: Chromium would refuse to open the profile
   const prefs = path.join(def, 'Preferences');
   // restore_on_startup 1 keeps sign-ins that a site only holds "for this session"; deleting Sessions means no old tabs come back with them

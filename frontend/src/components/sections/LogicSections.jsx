@@ -28,7 +28,10 @@ export function VariableSection({ project, node, update }) {
   const feed = project.edges.find((e) => e.target === node.id && e.targetHandle === 'input'); const feeder = feed && project.nodes.find((n) => n.id === feed.source);
   const setType = (t) => update({ type: t, value: convertValue(d.value, t) });
   const data = { ...d, _pid: project.id, _id: node.id, _lock: lock };
+  const blank = d.preset ? (d.value === true || d.value === 'true' ? 'True' : 'False') : 'Variable'; // the name an emptied field goes back to
   return (<>
+    <div className="field"><label>Name</label>
+      <input value={d.title ?? ''} maxLength={60} placeholder={blank} onChange={(e) => update({ title: e.target.value })} onBlur={(e) => { const v = e.target.value.trim() || blank; if (v !== d.title) update({ title: v }); }} title="Shown on the node in the canvas" /></div>
     <div className="muted small">A value other nodes read. Wire its <b>give</b> dot to a node's input (or a Comparison Operator), and its <b>input</b> dot to ONE Incoming Webhook field or MCP Tool parameter to set it from outside.</div>
     <label className="small muted">Type</label>
     <div className="seg">{VAR_TYPES.map((k) => <button key={k} className={type === k ? 'on' : ''} disabled={!!lock && lock.type !== k} onClick={() => setType(k)}>{VAR_LABEL[k]}</button>)}</div>

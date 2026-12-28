@@ -15,6 +15,28 @@ export const VOICE_ID = /^[A-Za-z0-9_-]{8,64}$/; // Fish voice IDs are 32 hex ch
 export const unit = (v) => { if (v == null || String(v).trim() === '') return undefined; const x = Number(v); return Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : undefined; };
 export const validVoice = (v) => VOICE_ID.test(String(v || '').trim());
 
+// the audio into Files → Media (and, with words, its word-level SRT into Files → Transcripts), also used by the delay patch (fishpatch.js)
+export function saveSpeech({ projectId, params, format, audio, words, emit }) {
+  emit({ type: 'phase', phase: 'saving audio' });
+  const cwd = projectDir(projectId); const dir = 'videos'; fs.mkdirSync(path.join(cwd, dir), { recursive: true });
+  let rel = `${dir}/fish-${params.node}-${Date.now().toString(36)}.${format}`;
+  if (params.fileName && String(params.fileName).trim()) { // the user's own name for the media; never overwrite an existing file
+    const wanted = cleanMediaName(String(params.fileName), `x.${format}`); const stem = wanted.slice(0, -(format.length + 1));
+    let n = 1; rel = `${dir}/${wanted}`; while (fs.existsSync(path.join(cwd, rel))) rel = `${dir}/${stem}-${++n}.${format}`;
+    if (n > 1) emit({ type: 'log', text: `“${wanted}” already exists, saved as ${path.basename(rel)}` });
+  }
+  fs.writeFileSync(path.join(cwd, rel), audio);
+  emit({ type: 'file', path: rel, action: 'Audio' });
+  let srt;
+  if (words) { // <audio name>.words.srt in transcripts/: the same name as the audio, so it stays with it
+    const tdir = 'transcripts'; fs.mkdirSync(path.join(cwd, tdir), { recursive: true });
+    srt = `${tdir}/${path.basename(rel).replace(/\.[^.]+$/, '')}.words.srt`; fs.writeFileSync(path.join(cwd, srt), wordsToSrt(words));
+    emit({ type: 'file', path: srt, action: 'Word-level SRT' });
+    emit({ type: 'log', text: `${words.length} words, ${words[0].start.toFixed(2)}s to ${words[words.length - 1].end.toFixed(2)}s → ${srt}` });
+  }
+  return { rel, srt };
+}
+
 export default async function fishCloneExecutor({ projectId, meta, params, emit, signal }) {
   params = { ...params, node: params.node == null ? params.node : String(params.node).replace(/[^\w.-]/g, '_') }; // used in a file name
   const text = String(params.text || '').trim(); if (!text) throw new Error('The script is empty.');
@@ -41,23 +63,7 @@ export default async function fishCloneExecutor({ projectId, meta, params, emit,
   }
   if (!audio.length) throw new Error('Fish Audio returned no audio.');
   if (wantSrt && !words.length) throw new Error('Fish Audio returned the audio but no word timings, so there is no SRT.');
-  emit({ type: 'phase', phase: 'saving audio' });
-  const cwd = projectDir(projectId); const dir = 'videos'; fs.mkdirSync(path.join(cwd, dir), { recursive: true });
-  let rel = `${dir}/fish-${params.node}-${Date.now().toString(36)}.${format}`;
-  if (params.fileName && String(params.fileName).trim()) { // the user's own name for the media; never overwrite an existing file
-    const wanted = cleanMediaName(String(params.fileName), `x.${format}`); const stem = wanted.slice(0, -(format.length + 1));
-    let n = 1; rel = `${dir}/${wanted}`; while (fs.existsSync(path.join(cwd, rel))) rel = `${dir}/${stem}-${++n}.${format}`;
-    if (n > 1) emit({ type: 'log', text: `“${wanted}” already exists, saved as ${path.basename(rel)}` });
-  }
-  fs.writeFileSync(path.join(cwd, rel), audio);
-  emit({ type: 'file', path: rel, action: 'Audio' });
-  let srt;
-  if (wantSrt) { // <audio name>.words.srt in transcripts/: the same name as the audio, so it stays with it
-    const tdir = 'transcripts'; fs.mkdirSync(path.join(cwd, tdir), { recursive: true });
-    srt = `${tdir}/${path.basename(rel).replace(/\.[^.]+$/, '')}.words.srt`; fs.writeFileSync(path.join(cwd, srt), wordsToSrt(words));
-    emit({ type: 'file', path: srt, action: 'Word-level SRT' });
-    emit({ type: 'log', text: `${words.length} words, ${words[0].start.toFixed(2)}s to ${words[words.length - 1].end.toFixed(2)}s → ${srt}` });
-  }
+  const { rel, srt } = saveSpeech({ projectId, params, format, audio, words: wantSrt ? words : null, emit });
   emit({ type: 'text', text: `Spoken with Fish Audio and saved as ${rel} (Files → Media).${srt ? ` Word-level SRT: ${srt} (Files → Transcripts).` : ''}`, final: true });
   return { audio: rel, voice, model, bytes, ...(srt ? { srt, words: words.length } : {}) };
 }

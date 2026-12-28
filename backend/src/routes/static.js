@@ -1,5 +1,8 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config.js';
+import { withCurrentPresenter } from '../lib/deck/index.js';
 
 export const mount = '/media';
 // Serves ~/sceneclaw-studio/** (Range requests supported => video scrubbing works).
@@ -13,6 +16,9 @@ export default function media() {
   // code, so it is always sandboxed (opaque origin, scripts only), even when opened directly: it can never act as the editor's origin.
   const HF_PAGE = /^\/[^/]+\/cache\/hyperframes\/[\w.-]+\.html$/;
   r.use((q, res, next) => { if (!HF_PAGE.test(q.path)) return next(); res.set({ 'Content-Security-Policy': 'sandbox allow-scripts', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' }); q.hfPage = true; next(); });
+  // Slide decks (lib/deck) are agent-written too: sandboxed the same way, and kept off the network
+  const DECK_PAGE = /^\/[^/]+\/(?:[^/]+\/)*[^/]+\.deck\.html$/i;
+  r.use((q, res, next) => { if (!DECK_PAGE.test(q.path)) return next(); res.set({ 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:", 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' }); q.hfPage = true; next(); });
   r.use((q, res, next) => ((q.hfPage || /\.(mp4|m4v|webm|mov|mkv|avi|mp3|wav|m4a|ogg|aac|flac|opus|png|jpe?g|gif|webp|avif|bmp|svg|glb|hdr|gltf|bin|srt|vtt|txt|json|md)$/i.test(q.path) && !/project\.json$/.test(q.path) && q.path.split('/').filter(Boolean).length >= 2) || TEMPLATE_RESULT.test(q.path) ? next() : res.sendStatus(403)));
   // A browser media element revalidates its cached copy with If-None-Match / If-Modified-Since on a Range request; answering that with a bodyless
   // 304 leaves <audio>/<video> without data (the player shows 0:00 / 0:00). Ranged requests therefore always get the bytes (206).
@@ -20,6 +26,13 @@ export default function media() {
   // ThreeD Video Node: a scene's glb/… files (the user's GLB pack, studio lighting) live in the shared pack folder, not in each project.
   const pack = express.static(config.glbPackDir, { dotfiles: 'deny', index: false });
   r.use((q, res, next) => { const m = /^\/[^/]+\/glb\/(.+)$/.exec(q.url.split('?')[0]); if (!m) return next(); q.url = `/${m[1]}`; pack(q, res, next); });
+  // a deck is sent with today's presenter in it (the file on disk is not touched)
+  r.use((q, res, next) => {
+    if (q.method !== 'GET' || !DECK_PAGE.test(q.path)) return next();
+    let rel; try { rel = decodeURIComponent(q.path); } catch { return res.sendStatus(400); }
+    if (rel.includes('\0') || rel.split(/[\\/]/).some((s) => s.startsWith('.'))) return res.sendStatus(403); // no “..”, no dot files
+    fs.readFile(path.join(config.home, rel), 'utf8', (e, html) => (e ? next() : res.type('html').send(withCurrentPresenter(html))));
+  });
   r.use(express.static(config.home, { dotfiles: 'deny', index: false }));
   return r;
 }

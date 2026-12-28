@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Icon from '../Icon.jsx';
 import { api, mediaUrl } from '../../lib/api.js';
 import { bumpFiles } from '../../lib/hooks.js';
+import { setRecording } from '../../lib/crabView.js';
 
 const pick = (list) => list.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
 const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -11,7 +12,7 @@ const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 
 const extOf = (mime, hadVideo) => (hadVideo ? (/mp4/.test(mime) ? 'mp4' : 'webm') : (/ogg/.test(mime) ? 'ogg' : /mp4/.test(mime) ? 'm4a' : 'opus')); // audio-only files get an audio extension so the rest of SceneFlow treats them as audio (ffmpeg detects the real container)
 const sessions = new Map(); const subs = new Set();
 const sessionOf = (id) => { if (!sessions.has(id)) sessions.set(id, { state: 'idle', err: '', rec: null, stream: null, chunks: [], startedAt: 0, update: null }); return sessions.get(id); };
-const emit = () => subs.forEach((f) => f());
+const emit = () => { setRecording([...sessions.values()].some((s) => s.state === 'recording')); subs.forEach((f) => f()); }; // the logo crab's screen becomes a red dot while a take runs
 const stopTracks = (s) => { s.stream?.getTracks().forEach((t) => t.stop()); s.stream = null; };
 
 // Recorder tool: records from the microphone and/or camera in the browser and saves the take to the project's Files → Videos,

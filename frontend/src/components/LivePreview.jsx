@@ -14,6 +14,7 @@ import * as Wipe from '@remotion/transitions/wipe';
 import * as Flip from '@remotion/transitions/flip';
 import * as ClockWipe from '@remotion/transitions/clock-wipe';
 import { api, mediaUrl } from '../lib/api.js';
+import { startWatching, stopWatching } from '../lib/crabView.js';
 import { setLogProject, clientLog } from '../lib/clientlog.js';
 import { setLive, FloatEditCtx } from '../lib/floatLive.js';
 import { floatingObjects } from '../lib/floatTargets.js';
@@ -192,6 +193,13 @@ function LivePreview({ projectId, refreshKey, nodeId, templateId, onFloat, bare 
     settle(); // a panel that opened before the preview was ready gets the frame it is paused on
     return () => { cancelAnimationFrame(raf); for (const e of ['pause', 'seeked', 'ended']) p.removeEventListener?.(e, settle); setPreviewPlaying(null); };
   }, [bundle, nodeId, templateId, range, noSfx, audioTagCount]);
+
+  useEffect(() => { // on a Preview Screen (bare): while it plays, the logo crab's screen shows how far it is
+    const p = playerRef.current; if (!bare || !bundle || !p?.addEventListener) return undefined;
+    const key = {}, on = () => startWatching(key, () => p.getCurrentFrame() / Math.max(1, bundle.manifest.durationInFrames - 1)), off = () => stopWatching(key);
+    if (p.isPlaying?.()) on(); p.addEventListener('play', on); p.addEventListener('pause', off); p.addEventListener('ended', off);
+    return () => { off(); p.removeEventListener?.('play', on); p.removeEventListener?.('pause', off); p.removeEventListener?.('ended', off); };
+  }, [bare, bundle, audioTagCount, noSfx]);
 
   if (error) return <div className="err small">Live preview failed: {error} <a onClick={() => setManual((x) => x + 1)}>retry</a></div>;
   if (!bundle) return <div className="preview-box"><div className="spinner" /></div>;

@@ -123,7 +123,7 @@ function structureOf(pid, webId) {
   const file = path.join(projectDir(pid), 'project.json'); const statKey = () => { const st = fs.statSync(file); return `${st.mtimeMs}:${st.size}`; };
   let key; try { key = statKey(); } catch { throw Object.assign(new Error('Not found'), { status: 404 }); }
   const k = `${pid}|${webId}`; const c = structs.get(k); if (c && c.key === key) return c.s;
-  const p = getProject(pid); try { key = statKey(); } catch { /* deleted meanwhile */ } // (opening an old project may update its file once)
+  const saved = getProject(pid); const p = { ...saved, edges: (saved.edges || []).filter((e) => e.sourceHandle !== 'view' && e.sourceHandle !== 'live') }; /* a wire that only shows a picture is not a step of the workflow */ try { key = statKey(); } catch { /* deleted meanwhile */ } // (opening an old project may update its file once)
   const byId = new Map(p.nodes.map((n) => [n.id, n]));
   const inSet = relevant(p, webId); const shown = (id) => inSet.has(id) && !isAttachment(byId.get(id));
   const nodes = p.nodes.filter((n) => shown(n.id)).map((n) => ({ id: n.id, type: n.type, title: n.type === 'webapp' ? (n.data?.appName || 'Web interface') : nodeTitle(n), shape: SHAPE(n), typeLabel: typeLabelOf(n), hint: n.position?.y || 0, passive: PASSIVE.has(SHAPE(n)) }));

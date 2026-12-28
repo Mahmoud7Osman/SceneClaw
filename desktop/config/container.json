@@ -1,0 +1,6 @@
+{
+  "name": "sceneclaw",
+  "port": 9898,
+  "dataVolume": "sceneclaw-data",
+  "glbVolume": "sceneclaw-glb"
+}

@@ -51,7 +51,9 @@ export async function detectHardware(force = false) {
   // Vulkan (what Chromium needs for the GPU option): a real GPU device, not a CPU rasterizer such as llvmpipe.
   const icdDirs = ['/etc/vulkan/icd.d', '/usr/share/vulkan/icd.d', '/usr/local/share/vulkan/icd.d'];
   const nvidiaIcd = icdDirs.some((d) => { try { return fs.readdirSync(d).some((f) => /nvidia/i.test(f)); } catch { return false; } });
-  const devs = [...vk.out.matchAll(/deviceName\s*=\s*(.+)\s*\n[\s\S]*?deviceType\s*=\s*(\S+)/g)].map((m) => ({ name: m[1].trim(), type: m[2] }));
+  // One "GPU<n>:" block per device, read on its own: the order of deviceName / deviceType inside it is not fixed.
+  const devs = vk.out.split(/^\s*GPU\d+:\s*$/m).slice(1)
+    .map((b) => ({ name: b.match(/deviceName\s*=\s*(.+)/)?.[1].trim(), type: b.match(/deviceType\s*=\s*(\S+)/)?.[1] || '' })).filter((d) => d.name);
   const realGpu = devs.find((d) => /DISCRETE_GPU|INTEGRATED_GPU|VIRTUAL_GPU/.test(d.type));
   // vulkaninfo exits with an error when there is no usable device: that is "installed, no GPU", not "not installed".
   const vulkan = !vk.missing && (vk.ok || /vulkaninfo|Vulkan|vkCreateInstance|Loader Message/i.test(vk.out)) ? { tool: true, gpu: !!realGpu, device: realGpu?.name || devs[0]?.name || null, detail: realGpu ? null : (devs.length ? `only a CPU Vulkan device was found (${devs[0].name})` : 'no Vulkan device found: the container/host has no usable Vulkan GPU' + (/libGLX_nvidia/.test(vk.out) ? ' (the NVIDIA driver library is missing: start the container with --gpus all)' : '')) }

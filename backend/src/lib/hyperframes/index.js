@@ -37,7 +37,7 @@ async function hf() {
   }
   return lib;
 }
-const gsapDist = () => path.join(path.dirname(require.resolve('gsap/package.json')), 'dist');
+export const gsapDist = () => path.join(path.dirname(require.resolve('gsap/package.json')), 'dist');
 
 // hyperframes/assets and cache/hyperframes/assets both point at the project's public/ folder (its own links to assets, videos, examples, global, cache…)
 export function ensureHfDirs(cwd) {
@@ -86,7 +86,8 @@ function cleanPicture(p) {
 }
 
 // External scripts: the GSAP core and its plugins (the URL HyperFrames writes) are inlined from the local gsap package; anything else is refused.
-function inlineScripts(html) {
+// (Slide decks use these two the same way: lib/deck.)
+export function inlineScripts(html) {
   const bad = [];
   const out = html.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, (all, a, src, b) => {
     if (!/^(https?:)?\/\//i.test(src)) return all; // a local script (the bundler normally inlines these)
@@ -99,7 +100,7 @@ function inlineScripts(html) {
 }
 // @font-face url(…) to a local file becomes a data: URL: the sandboxed page has an opaque origin and could not load fonts from the server.
 const FONT_MIME = { woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf' };
-function inlineFonts(html, baseDir) {
+export function inlineFonts(html, baseDir) {
   return html.replace(/@font-face\s*\{[^}]*\}/gi, (block) => block.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi, (all, _q, u) => {
     if (/^(data:|https?:|\/\/)/i.test(u)) return all;
     const ext = u.split(/[?#]/)[0].split('.').pop().toLowerCase(); if (!FONT_MIME[ext]) return all;

@@ -15,7 +15,7 @@ LOGDIR="$SCENECLAW_HOME/logs"
 mkdir -p "$SCENECLAW_HOME" "$CLAUDE_CONFIG_DIR" "$LOGDIR"
 
 # an empty ANTHROPIC_API_KEY= line in .env must not reach Claude as an (invalid) empty key
-for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN VOICEBOX_URL; do [ -z "${!v:-}" ] && unset "$v"; done
+for v in SCENECLAW_PASSWORD ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN VOICEBOX_URL; do [ -z "${!v:-}" ] && unset "$v"; done
 
 ok()   { printf '   %s%s%s %s\n' "$GRN" "$OKM" "$RST" "$1"; }
 warn() { printf '   %s!%s %s\n' "$RED" "$RST" "$1"; }
@@ -31,6 +31,13 @@ elif [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then
 else
   warn "Claude is not signed in: the agents will fail until you run  ${BOLD}docker exec -it sceneclaw claude login${RST}  (or set ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN in .env and recreate the container)."
 fi
+
+# --- The editor's password (backend/src/lib/auth.js) ----------------------------------------------------------------------
+if [ -n "${SCENECLAW_PASSWORD:-}" ] || [ -f "$SCENECLAW_HOME/auth.json" ]; then ok "The editor asks for its password"
+else case "${SCENECLAW_ALLOW_ALL_ORIGINS:-}" in
+  1|true|yes|on|TRUE|YES|ON) warn "Open to the network but NO password is set, so nobody is let in. Set one:  ${BOLD}docker exec -it sceneclaw node $APP/backend/src/password.js${RST}" ;;
+  *) dim "The editor has no password (only this computer can open it). To set one: Settings -> Login." ;;
+esac; fi
 
 # --- Voicebox MCP (lives outside this container; its address comes from .env) ---------------------------------------------
 if [ -n "${VOICEBOX_URL:-}" ]; then
@@ -50,9 +57,9 @@ else
 fi
 
 # --- Fish Audio (a cloud API: nothing is installed for it; only says where the key comes from, never the key itself) -------------
-# A key saved in the studio (Fish Audio node's side panel) lives in <data>/fish.json and WINS over FISH_API_KEY from .env.
+# A key saved in the editor (Fish Audio node's side panel) lives in <data>/fish.json and WINS over FISH_API_KEY from .env.
 if grep -Eqs '"apiKey"[[:space:]]*:[[:space:]]*"[^"]' "$SCENECLAW_HOME/fish.json"; then
-  ok "Fish Audio: using the key saved in the studio"
+  ok "Fish Audio: using the key saved in the editor"
   [ -n "${FISH_API_KEY:-}" ] && dim "(it wins over FISH_API_KEY from your settings; press “Remove saved key” in a Fish Audio node to use that one)"
 elif [ -n "${FISH_API_KEY:-}" ]; then
   ok "Fish Audio: using FISH_API_KEY from your settings"
@@ -109,7 +116,7 @@ if [ "$ready" != 1 ]; then
   exit 1
 fi
 
-printf '   %s%s%s %sSceneClaw Studio is running%s\n\n' "$GRN" "$OKM" "$RST" "$BOLD" "$RST"
+printf '   %s%s%s %sSceneClaw is running%s\n\n' "$GRN" "$OKM" "$RST" "$BOLD" "$RST"
 printf '     %sEditor%s    %shttp://localhost:%s%s   %s(use the host port you published with -p)%s\n' "$DIM" "$RST" "$LINK" "$FRONTEND_PORT" "$RST" "$DIM" "$RST"
 [ "$DEBUG" = 1 ] || printf '     %sOutput%s    add %s-e SCENECLAW_DEBUG=1%s to stream the backend / frontend output here\n' "$DIM" "$RST" "$BOLD" "$RST"
 printf '     %sStop%s      %sCtrl+C%s or close this terminal   %s(or: docker stop sceneclaw)%s\n\n' "$DIM" "$RST" "$BOLD" "$RST" "$DIM" "$RST"

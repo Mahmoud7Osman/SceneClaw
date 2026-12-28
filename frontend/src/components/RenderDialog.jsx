@@ -1,13 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import './render-dialog.css';
 import Icon from './Icon.jsx';
 import Modal from './Modal.jsx';
 import { HardwareSettings } from './SettingsPanel.jsx';
 import { useRenderPrefs } from '../lib/hooks.js';
+import { putOver } from '../lib/glide.js';
 import { EXPORT_DEFAULTS, PRESETS, presetOf, relativeSize } from '../lib/exportOpts.js';
 
 const FPS = [24, 25, 30, 50, 60];
 const HEIGHTS = [[null, 'Same as the timeline'], [2160, '2160p (4K)'], [1440, '1440p'], [1080, '1080p'], [720, '720p'], [480, '480p']];
 const SPEEDS = [['fast', 'Fast'], ['medium', 'Balanced'], ['slow', 'Slow — smaller file'], ['veryslow', 'Very slow — smallest file']];
+// each format has its colour (the dialog's accent while it is picked) and an icon; a draft is neutral
+const LOOK = { mp4: ['#e8705a', 'film'], hevc: ['#60a5fa', 'film'], webm: ['#2dd4bf', 'film'], av1: ['#34d399', 'film'], gif: ['#fbbf24', 'image'], m4a: ['#f472b6', 'music'], mp3: ['#fb7185', 'music'] };
+const lookOf = (id) => LOOK[id] || LOOK.mp4;
 const crfOf = (f, q) => (f?.range ? Math.round(f.range[1] - (q / 100) * (f.range[1] - f.range[0])) : null);
 const Sw = ({ checked, onChange, title, children }) => (<label className="rd-sw"><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /><span>{title}{children && <small>{children}</small>}</span></label>);
 
@@ -54,16 +59,26 @@ function RenderDialogBody({ project, mode = 'render', sourceRun, prefs, savePref
       onClose();
     } catch (e) { setErr(e.message); setBusy(false); }
   };
+  // the pill of the quality presets and the highlight of the format tiles glide to what is picked
+  const seg = useRef(); const pill = useRef(); const tiles = useRef(); const glide = useRef();
+  const place = () => { putOver(pill.current, seg.current?.querySelector('.on'), seg.current); putOver(glide.current, tiles.current?.querySelector('.on'), tiles.current); };
+  const placeRef = useRef(place); placeRef.current = place;
+  useLayoutEffect(() => { place(); });
+  useEffect(() => { const ro = new ResizeObserver(() => placeRef.current()); ro.observe(seg.current); return () => ro.disconnect(); }, []);
+  // tile edges light up around the pointer, on the neighbours too
+  const light = (e) => { const { clientX: x, clientY: y, currentTarget: b } = e; for (const el of b.querySelectorAll('.rd-tile')) { const q = el.getBoundingClientRect(); el.style.setProperty('--mx', `${x - q.left}px`); el.style.setProperty('--my', `${y - q.top}px`); } b.dataset.lit = ''; };
+  const [accent, icon] = draft ? ['#94a3b8', 'film'] : lookOf(o.format);
   const tile = (f) => { const [a, b] = f.label.split(' · '); return (
-    <button key={f.id} type="button" className={`rd-tile ${o.format === f.id ? 'on' : ''}`} disabled={!f.ok} title={f.ok ? f.note : f.why} onClick={() => set({ format: f.id })}>
-      <b>{b ? a : f.label}</b><span>{b || ''}{!f.ok ? ' · unavailable' : ''}</span></button>); };
+    <button key={f.id} type="button" style={{ '--c': lookOf(f.id)[0] }} className={`rd-tile ${o.format === f.id ? 'on' : ''}`} disabled={!f.ok} title={f.ok ? f.note : f.why} onClick={() => set({ format: f.id })}>
+      <i><Icon name={lookOf(f.id)[1]} size={15} /></i><b>{b ? a : f.label}</b><span>{b || (f.id === 'gif' ? 'No sound' : '')}{!f.ok ? ' · unavailable' : ''}</span></button>); };
 
   return (<Modal title={isExport ? 'Export a copy' : 'Render video'} onClose={onClose} className="rd-modal">
+    <div className="rd-in" style={{ '--rc': accent }}>
     <div className="rd-body">
       {isExport && <div className="hint info" style={{ margin: 0 }}>Re-encodes the render of {new Date(sourceRun.startedAt).toLocaleString()} into another format or size. Nothing is rendered again.{sourceRun.master ? ' The kept near-lossless master is used, so no quality is lost.' : ' No master was kept, so this re-encodes the already compressed file (a second lossy step). Tick “Keep a near-lossless master” when rendering to avoid that.'}</div>}
 
       <div>
-        <div className="rd-seg">{PRESETS.filter((p) => !(isExport && p.id === 'draft')).map((p) => (
+        <div className="rd-seg" ref={seg}><span className="rd-pill" ref={pill} />{PRESETS.filter((p) => !(isExport && p.id === 'draft')).map((p) => (
           <button key={p.id} type="button" className={preset === p.id ? 'on' : ''} title={p.hint}
             onClick={() => (p.id === 'draft' ? set({ draft: true }) : set({ draft: false, quality: p.q, speed: p.speed }))}>{p.label}</button>))}</div>
         <p className="rd-help" style={{ marginTop: 8 }}>{draft ? PRESETS[0].hint : PRESETS.find((p) => p.id === preset)?.hint || 'Custom settings.'}</p>
@@ -72,7 +87,7 @@ function RenderDialogBody({ project, mode = 'render', sourceRun, prefs, savePref
       {!draft && <>
         <section className="rd-card">
           <div className="rd-h">Format</div>
-          <div className="rd-tiles">{(caps?.formats || [{ id: 'mp4', label: 'MP4 · H.264', ok: true }]).map(tile)}</div>
+          <div className="rd-tiles" ref={tiles} onPointerMove={light} onPointerLeave={(e) => delete e.currentTarget.dataset.lit}><span className="rd-glide" ref={glide} />{(caps?.formats || [{ id: 'mp4', label: 'MP4 · H.264', ok: true }]).map(tile)}</div>
           {fmt && <p className="rd-help">{fmt.ok ? fmt.note : fmt.why}</p>}
         </section>
 
@@ -82,7 +97,7 @@ function RenderDialogBody({ project, mode = 'render', sourceRun, prefs, savePref
           <input type="range" className="rd-range" min="0" max="100" value={o.quality} style={{ '--p': `${o.quality}%` }} onChange={(e) => set({ quality: +e.target.value })} />
           <div className="rd-q"><div className="ends" style={{ width: '100%' }}><span>Smaller file</span><span>Closer to the original</span></div></div>
           <div className="rd-est">{o.targetMB && aimOn ? <span>Aiming for <b>{o.targetMB} MB</b> <span className="muted">(the quality slider is ignored)</span></span>
-            : rel != null ? <span>Estimated size <b>{Math.round(rel * 100)}%</b> <span className="muted">of MP4 · H.264 · quality 70. A rough guide: flat graphics compress far better than footage.</span></span> : null}</div>
+            : rel != null ? <><span className="rd-meter" aria-hidden="true"><i style={{ transform: `scaleX(${Math.min(rel / 2, 1)})` }} /></span><span>Estimated size <b>{Math.round(rel * 100)}%</b> <span className="muted">of MP4 · H.264 · quality 70. A rough guide: flat graphics compress far better than footage.</span></span></> : null}</div>
         </section>}
 
         {kind === 'video' && <section className="rd-card">
@@ -149,9 +164,11 @@ function RenderDialogBody({ project, mode = 'render', sourceRun, prefs, savePref
       {err && <div className="err">{err}</div>}
     </div>
     <div className="rd-foot">
-      <span className="sum">{draft ? 'Draft · half resolution MP4' : fmt ? `${fmt.label}${kind === 'video' && o.maxHeight ? ` · up to ${o.maxHeight}p` : ''}${aimOn && o.targetMB ? ` · ~${o.targetMB} MB` : ''}` : ''}</span>
+      <span className="rd-wired" aria-hidden="true"><i className="rd-src"><Icon name={isExport ? 'copy' : 'timer'} size={15} /></i><i className="rd-wire" /><i key={draft ? 'draft' : o.format} className="rd-out"><Icon name={icon} size={19} /></i></span>
+      <span className="sum"><b>{draft ? 'Draft' : fmt?.label || ''}</b><small>{(draft ? ['Half resolution MP4'] : [kind === 'video' && (o.maxHeight ? `up to ${o.maxHeight}p` : 'timeline size'), aimOn && o.targetMB ? `${kind === 'gif' ? 'up to' : 'about'} ${o.targetMB} MB` : fmt?.range ? `quality ${o.quality}` : kind === 'gif' ? `${o.gifWidth} px · ${o.gifFps} fps` : kind === 'audio' ? `${o.audioKbps} kbps` : null]).concat(o.remote && !isExport ? 'on another SceneClaw' : []).filter(Boolean).join(' · ')}</small></span>
       <button type="button" onClick={onClose}>Cancel</button>
       <button type="button" className="primary" disabled={busy || !caps || (!isExport && o.remote && !rc.url.trim())} onClick={go}>{busy ? 'Starting…' : isExport ? 'Export' : <><Icon name="play" /> {o.remote ? 'Render remotely' : 'Render'}</>}</button>
+    </div>
     </div>
   </Modal>);
 }

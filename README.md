@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="frontend/public/logo.svg" width="84" alt="SceneClaw Studio logo" />
+  <img src="frontend/public/logo.svg" width="120" alt="SceneClaw logo" />
 </p>
 
-<h1 align="center">SceneClaw Studio</h1>
+<h1 align="center">SceneClaw</h1>
 
 <p align="center">
   <b>Build videos as a chain of nodes.</b><br />
@@ -19,20 +19,20 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/sceneclaw-studio-tour.mp4">
-    <img src="docs/media/sceneclaw-studio-tour.gif" width="820" alt="A 24 second animated tour of SceneClaw Studio: compose a chain of nodes, attach context, let agents build the scene, use the ToolBox, render to MP4." />
+  <a href="docs/media/sceneclaw.mp4">
+    <img src="docs/media/sceneclaw.webp" width="900" alt="A one minute film of SceneClaw. A crab walks along a chain of nodes and turns each prompt into a finished scene. Four engines draw one film. An agent researches a topic, plans it and records a coding tutorial on its own desktop, and the voiceover is written afterwards. The web page of the project shows the run as a graph, and the agent's live screen with a chat. Action Sync fits the recording to the voice. A fix list, Autocut, a project run from a phone and by Claude, voice cloning, green screen, slide decks, 3D models, loops, versions, sharing, and the real studio." />
   </a>
 </p>
 
 <p align="center">
-  <sub>Click the GIF for the full quality MP4. The source is in <code>core/tour</code>, and you can play the same film inside the app by clicking the logo.</sub>
+  <sub>Click the picture for the full quality film. Its source is in <code>docs/tour</code>.</sub>
 </p>
 
 ---
 
-## What is SceneClaw Studio?
+## What is SceneClaw?
 
-SceneClaw Studio is an app for making videos by connecting nodes on a canvas. You put your video or audio on a timeline, describe each part in plain words, and AI agents build the animated scenes. You see the result right away in your browser, and render it to MP4 when you are happy.
+SceneClaw is an app for making videos by connecting nodes on a canvas. You put your video or audio on a timeline, describe each part in plain words, and AI agents build the animated scenes. You see the result right away in your browser, and render it to MP4 when you are happy.
 
 Everything runs on your own computer. The AI agents work through [Claude Code](https://claude.com/claude-code).
 
@@ -51,7 +51,7 @@ Already have Docker? This starts it without a GPU. Then open **http://127.0.0.1:
 docker run -it --name sceneclaw --add-host=host.docker.internal:host-gateway -p 127.0.0.1:9898:9898 -v sceneclaw-data:/data -v sceneclaw-glb:/glb-pack mahmoud9osman/sceneclaw:latest
 ```
 
-Optional settings (a Claude key, a Fish Audio key, a Voicebox address, a transcription language) go in a `.env` file. See [Settings](docs/dockersetup.md#settings).
+Optional settings (a password for the editor, a Claude key, a Fish Audio key, a Voicebox address, a transcription language) go in a `.env` file. See [Settings](docs/dockersetup.md#settings).
 
 ## What you can do
 
@@ -71,8 +71,9 @@ Optional settings (a Claude key, a Fish Audio key, a Voicebox address, a transcr
 - **Transcribe** speech to text, word by word, in many languages (Cohere Transcribe 2).
 - **Autocut** finds "uh", "um" and false starts. You approve each cut.
 - **Script Writer**, **Research** and **VoiceBox** (text to speech) for narration.
-- **Screencast Scripting Agent**: turns your draft or your instructions into a voiceover that can be performed on screen. It checks every claim online first and lists its sources.
-- **Virtual Desktop Agent** (Linux): records a browser on its own hidden screen while doing what that voiceover says, word for word, including typing into fields. **Open Desktop** shows that screen in your browser, to watch or to use it yourself. The desktop has a modern theme and a dock, takes your own wallpaper from an Assets node, and in Docker also has a terminal and OBS.
+- **Screencast Scripting Agent**: turns your draft or your instructions into a voiceover that can be performed on screen. It checks every claim online first and lists its sources. Links and code are named in plain words instead of read out. The recorder gets them in a screen plan, which also says what is on screen during each phrase.
+- **Virtual Desktop Agent** (Linux): records a browser on its own hidden screen while doing what that voiceover says, word for word, including typing into fields and writing code in VS Code, character for character. **Open Desktop** shows that screen in your browser, to watch or to use it yourself. The desktop has a modern theme and a dock, takes your own wallpaper from an Assets node, and in Docker also has a terminal.
+- **Action Planner Agent**: for recording first and writing the voiceover afterwards. It checks the claims online and plans what happens on screen, plus a brief for the slides if you enable them. The Virtual Desktop Agent performs the plan, and the Screencast Scripting Agent then writes the script from what really happened. See [setup](docs/setup.md).
 - **Action Sync**: lines the recording up with the voice (Fish Audio, VoiceBox or your own), so each action happens as it is said. The voice is left exactly as it is; only the recording is cut or held to fit it. Good for how-to videos.
 - **WPM Calculator**: measures how many words a minute a voice speaks, from a recording of it and its transcript.
 - **Fish Audio** (cloud voices, needs your own Fish Audio API key): a Voice Profile (clone a voice from samples), a Voice Clone (speak a script with your voice or a public one), a Scripting Agent (adds pause and delivery tags to a script) and a Health Check that tests your key and credit.
@@ -88,20 +89,20 @@ Optional settings (a Claude key, a Fish Audio key, a Voicebox address, a transcr
 
 ## Why nodes?
 
-| | Manual editor | Prompt-only AI | SceneClaw Studio |
+| | Manual editor | Prompt-only AI | SceneClaw |
 |---|---|---|---|
 | **Structure** | Built by hand | Hidden in the prompt | A chain of nodes you can see and move |
 | **Fixing one part** | Edit that part | Regenerate everything | Re-run only that node |
 | **Result** | A project file | A finished clip | Real code you can edit |
 
-SceneClaw Studio is best for explainers, tutorials and motion graphics with narration. For heavy footage editing or color grading, a classic editor is still the better tool, and you can use both.
+SceneClaw is best for explainers, tutorials and motion graphics with narration. For heavy footage editing or color grading, a classic editor is still the better tool, and you can use both.
 
 ## Security
 
-The editor has **no password**, and it can run Claude and shell commands. By default, only your own computer can use it. Only open it to other devices on a network you trust. Details are in the [Docker setup](docs/dockersetup.md#more-ways-to-run) and [setup](docs/setup.md#where-your-projects-are) guides.
+The editor can run Claude and shell commands. By default, only your own computer can use it, without a password. You can set one in **Settings → Login**; it also protects the web interfaces, and each browser stays signed in for 7 days. See [Password](docs/setup.md#password). Opening the editor to other devices needs a password, and is only for a network you trust. Details are in the [Docker setup](docs/dockersetup.md#more-ways-to-run) and [setup](docs/setup.md#where-your-projects-are) guides.
 
 > [!NOTE]
-> **Coming in future updates:** accounts with login and logout, session management, and stronger isolation and sandboxing for agents and commands.
+> **Coming in future updates:** separate user accounts, and stronger isolation and sandboxing for agents and commands.
 
 ## Contributing
 
@@ -109,7 +110,7 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## Support the project
 
-SceneClaw Studio is free and open source. If it saves you time, you can help keep it going with a donation. It is completely optional, and every bit is appreciated.
+SceneClaw is free and open source. If it saves you time, you can help keep it going with a donation. It is completely optional, and every bit is appreciated.
 
 | Currency | Network | Address |
 |---|---|---|
@@ -123,4 +124,4 @@ You can also help by starring the repository, reporting bugs and sharing what yo
 
 ## License
 
-SceneClaw Studio is released under the [MIT License](LICENSE).
+SceneClaw is released under the [MIT License](LICENSE).

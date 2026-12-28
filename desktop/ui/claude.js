@@ -1,0 +1,14 @@
+import { SHAPES, pose, attrs, draw, animate } from './crab.js';
+const box = document.getElementById('box'), api = window.claude, S = SHAPES.big;
+const el = (tag, props = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(props)) if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else if (k in n && typeof v !== 'string') n[k] = v; else if (v) n.setAttribute(k, v); n.append(...kids.filter(Boolean)); return n; };
+const btn = (label, go, main) => el('button', { type: main === 'submit' ? 'submit' : 'button', class: `btn ${main ? 'main' : ''}`, onclick: main === 'submit' ? undefined : go }, label), bad = (t) => t && el('div', { class: 'note bad', style: 'margin:0', role: 'alert' }, t);
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 7 64 50'); svg.setAttribute('width', 120); svg.setAttribute('height', 94); svg.innerHTML = draw('big', attrs(S, pose(S, 'logo', 0)), { tile: false, id: 'c' }); const crab = animate(svg, { size: 'big' }), logo = el('div', { class: 'crab', style: 'margin:14px 0 4px' }); logo.append(svg);
+const page = (mood, title, text, ...rest) => { crab.set(mood); box.replaceChildren(...[logo, el('h1', { style: 'font-size:25px;text-align:center' }, title), el('p', { style: 'text-align:center' }, text), ...rest].filter(Boolean)); };
+function show(s) {
+  if (s.step === 'start') return page('normal', 'Sign in to Claude', 'SceneClaw’s agents work with your Claude account. You sign in once, in your browser. You can also do it later, from the SceneClaw menu.', bad(s.error), el('div', { class: 'row end' }, btn('Later', () => api.close()), btn('Sign in', () => api.start(), true)));
+  if (s.step === 'wait' || s.step === 'checking') return page('working', s.step === 'wait' ? 'Opening your browser' : 'Checking the code', 'One moment.');
+  if (s.step === 'done' || s.step === 'already') return page('logo', s.step === 'done' ? 'You are signed in' : 'You are already signed in', s.step === 'done' ? 'The agents are ready to work.' : 'You can sign in again to use another account.', el('div', { class: 'row end' }, s.step === 'already' && btn('Sign in again', () => api.start()), btn('Close', () => api.close(), true)));
+  const code = el('input', { class: 'field', autocomplete: 'off', spellcheck: false, placeholder: 'Paste the code here', 'aria-label': 'Code' });
+  page('normal', 'Paste the code', 'Sign in on the page that opened in your browser. It then shows a code: copy it and paste it here.', el('form', { style: 'padding:0;height:auto;flex:1', onsubmit: (e) => { e.preventDefault(); if (code.value.trim()) api.code(code.value); } }, code, bad(s.error), el('div', { class: 'row end' }, btn('Open the page again', () => api.again()), btn('Continue', null, 'submit')))); code.focus();
+}
+api.onState(show); show(await api.ready());

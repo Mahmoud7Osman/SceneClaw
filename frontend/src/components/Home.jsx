@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import './home.css';
+import './home-ui.css';
 import Icon from './Icon.jsx';
-import Modal, { useEscLayer } from './Modal.jsx';
+import Crab from './Crab.jsx';
+import { useEscLayer } from './Modal.jsx';
 import ProjectMenu from './ProjectMenu.jsx';
+import NameDialog from './NameDialog.jsx';
+import { ask } from '../lib/ask.jsx';
 import SharePackageDialog from './SharePackage.jsx';
-import { api, importPackage } from '../lib/api.js';
+import DetailsWindow from './DetailsWindow.jsx';
+import CheckSigned from './CheckSigned.jsx';
+import { useImportPackage } from './ImportPackage.jsx';
+import { api } from '../lib/api.js';
 import { toast, NotifyToggle } from '../lib/notify.jsx';
 import { videoLink } from '../lib/links.js';
 import { usePointerFx, useReveal, useCountUp, useFlip, useIndicator, useStuck, reducedMotion } from '../lib/homeFx.js';
@@ -56,11 +63,12 @@ function Thumb({ pid, d, big }) {
   </span>);
 }
 
-// ---------- the page background: smooth folds of light that flow and keep changing colour (violet → blue → cyan → magenta) ----------
+// ---------- the page background: smooth folds of light that flow and keep changing colour (the logo's red → crimson → warm red → deep red) ----------
 // Drawn into a tiny canvas (128 x 72) and stretched by the browser, which makes it smooth: a few thousand pixels a frame, about 40 frames a second,
 // paused while the tab is hidden. Moving the mouse (no click needed) stirs the fluid: the folds are pushed along the pointer's path and settle back,
 // and where it passes the colours shift for a moment (a trail that fades, no added light). With reduced motion it draws one still frame and ignores the pointer.
-const SILK = [[262, 80, 62], [228, 85, 60], [190, 90, 55], [292, 80, 60]];
+// The dark base under the folds is a pure grey on purpose: the glass on top saturates what it sees, and a tinted base would colour every pane.
+const SILK = [[8, 64, 54], [354, 54, 42], [14, 64, 48], [2, 60, 46]];
 const rgbOf = (h, s, l) => { s /= 100; l /= 100; const k = (n) => (n + h / 30) % 12; const a = s * Math.min(l, 1 - l); const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1))); return [f(0) * 255, f(8) * 255, f(4) * 255]; };
 function silkColour(t, v) {
   const p = ((((v + t * 0.18) % 1) + 1) % 1) * SILK.length; const i = Math.floor(p), f = p - i; const a = SILK[i], b = SILK[(i + 1) % SILK.length];
@@ -70,7 +78,7 @@ const HAS_GL = (() => { try { return !!document.createElement('canvas').getConte
 // the same folds as the 2D fallback below, per screen pixel (aN = palette colour N as hue / saturation / lightness)
 const SILK_FS = `precision highp float; uniform float uT; uniform vec2 uR; uniform sampler2D uF;
 vec3 hsl(float h, float s, float l){ s/=100.; l/=100.; float a=s*min(l,1.-l); vec3 k=mod(vec3(0.,8.,4.)+h/30.,12.); return l-a*max(vec3(-1.),min(min(k-3.,9.-k),vec3(1.))); }
-vec3 pal(int i){ if(i==0) return vec3(262.,80.,62.); if(i==1) return vec3(228.,85.,60.); if(i==2) return vec3(190.,90.,55.); return vec3(292.,80.,60.); }
+vec3 pal(int i){ if(i==0) return vec3(8.,64.,54.); if(i==1) return vec3(354.,54.,42.); if(i==2) return vec3(14.,64.,48.); return vec3(2.,60.,46.); }
 vec3 silk(float t, float v){ float p=fract(v+t*.18)*4.; int i=int(floor(p)); float f=p-float(i); vec3 a=pal(i); vec3 b=pal(i==3?0:i+1); float d=b.x-a.x; if(abs(d)>180.) d-=sign(d)*360.; return hsl(a.x+d*f, mix(a.y,b.y,f), mix(a.z,b.z,f)); }
 void main(){ vec2 uv=vec2(gl_FragCoord.x/uR.x, 1.-gl_FragCoord.y/uR.y); vec3 fd=texture2D(uF, uv).rgb; float t=uT;
   float u=uv.x+(fd.r-.5), v=uv.y+(fd.g-.5)*1.4; float hh=fd.b*1.6;
@@ -79,7 +87,7 @@ void main(){ vec2 uv=vec2(gl_FragCoord.x/uR.x, 1.-gl_FragCoord.y/uR.y); vec3 fd=
   float s1=max(0.,sin(w*1.7+t*.25)), s2=max(0.,sin((w+w2)*1.5-t*.2));
   float band=min(1.,s1*s1*(3.-2.*s1)*.85+s2*s2*.55);
   vec3 c=silk(t,(w+2.)/6.+hh*.22); float k=band*(max(0.,1.-v*1.05)*.62+.12);
-  vec3 col=vec3(11.,13.,18.)/255.+c*k;
+  vec3 col=vec3(13.,13.,14.)/255.+c*k;
   float n=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453); // a hair of noise, so the dark gradients never show steps
   gl_FragColor=vec4(col+(n-.5)/255.,1.); }`;
 function Silk() {
@@ -122,7 +130,7 @@ function Silk() {
         const band = Math.min(1, s1 * s1 * (3 - 2 * s1) * 0.85 + s2 * s2 * 0.55); // soft, overlapping folds with gentler valleys (smoothstep, not a hard cube)
         const hh = hot[o2], [r, g, b] = silkColour(t, (w + 2) / 6 + hh * 0.22); // where the mouse has been the colours shift along the palette
         const k = band * (Math.max(0, 1 - v * 1.05) * 0.62 + 0.12); // brightness is not touched by the mouse
-        img.data[o++] = Math.min(255, 11 + r * k); img.data[o++] = Math.min(255, 13 + g * k); img.data[o++] = Math.min(255, 18 + b * k); img.data[o++] = 255;
+        img.data[o++] = Math.min(255, 13 + r * k); img.data[o++] = Math.min(255, 13 + g * k); img.data[o++] = Math.min(255, 14 + b * k); img.data[o++] = 255;
       }
       x.putImageData(img, 0, 0);
     };
@@ -198,14 +206,15 @@ function Cover({ p, d, hue, hov }) { // the preview video only exists while the 
   </div>);
 }
 
-function Card({ p, d, i, list, big, pinned, group, groups, label, onOpen, onPin, onMove, onChanged, onDeleted, onDup }) {
+function Card({ p, d, i, list, big, pinned, group, groups, label, onOpen, onPin, onMove, onNewGroup, onDrag, onChanged, onDeleted, onDup }) {
   const [hov, setHov] = useState(false); const hue = hueOf(p.name);
   const down = (e) => { e.stopPropagation(); downloadLatest(p); };
   const webs = d?.webs || [];
   const edited = ago(p.updatedAt);
   return (<article className={`hm-card rv ${list ? 'list' : ''} ${big ? 'big' : ''} ${d?.running ? 'run' : ''}`} data-fx="glow" data-flip={p.id} style={{ '--i': Math.min(i, 14), '--h': hue }} tabIndex={0} role="link" aria-label={`Open ${p.name}`}
     onClick={(e) => { if (e.currentTarget.contains(e.target)) onOpen(p.id); }} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(p.id); } }}
-    onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)} onFocus={() => setHov(true)} onBlur={() => setHov(false)}>
+    onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)} onFocus={() => setHov(true)} onBlur={() => setHov(false)}
+    draggable onDragStart={(e) => { if (e.target !== e.currentTarget) return; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', p.name); setHov(false); onDrag(p.id); }} onDragEnd={() => onDrag(null)}>
     <Fx />
     <Cover p={p} d={d} hue={hue} hov={hov} />
     <div className="hm-chips">
@@ -225,6 +234,7 @@ function Card({ p, d, i, list, big, pinned, group, groups, label, onOpen, onPin,
         <div className="hm-pop-h">Move to group</div>
         {groups.map((g) => <button key={g.id} className={`menu-item ${g.id === group ? 'active' : ''}`} role="menuitem" onClick={() => { close(); onMove(p.id, g.id); }}>{g.name}{g.id === group && <Icon name="check" size={13} />}</button>)}
         <button className={`menu-item ${!group ? 'active' : ''}`} role="menuitem" onClick={() => { close(); onMove(p.id, null); }}>Ungrouped{!group && <Icon name="check" size={13} />}</button>
+        <button className="menu-item" role="menuitem" onClick={() => { close(); onNewGroup(p.id); }}>New group…</button>
       </>)}</Pop>
       {d?.lastRender && <button type="button" className="hm-ic" title={`Download the latest video (rendered ${ago(d.lastRender.at)}${d.lastRender.bytes ? `, ${bytesText(d.lastRender.bytes)}` : ''})`} aria-label="Download the latest video" onClick={down}><Icon name="download" size={15} /></button>}
       <span className="hm-more"><ProjectMenu project={p} onChanged={onChanged} onDeleted={onDeleted} onOpen={onDup} /></span>
@@ -255,31 +265,27 @@ function WebCard({ p, w, i, idx, total, running, onOpenProject }) {
   return (<article className={`hm-web rv ${w.on ? '' : 'off'} ${running ? 'run' : ''}`} data-fx="glow" data-flip={`${p.id}/${w.id}`} style={{ '--h': hue, '--i': Math.min(i, 10) }} tabIndex={0} role="link" aria-label={`Open the web interface ${title} of ${p.name}`}
     onClick={(e) => { if (e.currentTarget.contains(e.target)) open(); }} onKeyDown={clickKey(open)}>
     <Fx />
+    <div className="hm-win-art" aria-hidden="true"><i /><i /><i /></div>
     <div className="hm-web-top">
-      <span className="hm-web-proj" title={p.name}><Icon name="folder" size={12} /><span>{p.name}</span>{total > 1 && <em title={`Web interface ${idx + 1} of ${total} in this project`}>{idx + 1}/{total}</em>}</span>
+      <span className="hm-web-proj" title={p.name}>{title !== p.name && <span>{p.name}</span>}{total > 1 && <em title={`Web interface ${idx + 1} of ${total} in this project`}>{idx + 1}/{total}</em>}</span>
       {running && <span className="hm-web-state run"><i />Running</span>}
       <span className={`hm-web-state ${w.on ? 'on' : ''}`}><i />{w.on ? 'Serving' : 'Off'}</span>
     </div>
-    <div className="hm-win" aria-hidden="true">
-      <div className="hm-win-art"><i /><i /><i /></div>
-      <span className="hm-win-mark"><Icon name="globe" size={150} /></span>
-      <div className="hm-win-top"><span className="hm-win-url"><Icon name="globe" size={11} />{location.host}/webapp/{p.id}</span></div>
-      <div className="hm-win-main">
-        <div className="hm-win-h">{title}</div>
-        {w.description && <div className="hm-win-d">{w.description}</div>}
-      </div>
-      <div className="hm-win-chips">
-        {empty ? <span className="hm-win-chip">Nothing wired yet</span> : <>
-          {w.fields.length > 0 && <span className="hm-win-chip"><Icon name="type" size={12} />{plural(w.fields.length, 'input')}</span>}
-          {w.buttons.length > 0 && <span className="hm-win-chip"><Icon name="play" size={12} />{plural(w.buttons.length, 'action')}</span>}
-          {w.shows.length > 0 && <span className="hm-win-chip"><Icon name="eye" size={12} />{plural(w.shows.length, 'output')}</span>}
+    <div className="hm-web-main">
+      <div className="hm-win-h" title={title}>{title}</div>
+      {w.description && <div className="hm-win-d">{w.description}</div>}
+      <div className="hm-web-has">
+        {empty ? <span>Nothing wired yet</span> : <>
+          {w.fields.length > 0 && <span><Icon name="type" size={12} />{plural(w.fields.length, 'input')}</span>}
+          {w.buttons.length > 0 && <span><Icon name="play" size={12} />{plural(w.buttons.length, 'action')}</span>}
+          {w.shows.length > 0 && <span><Icon name="eye" size={12} />{plural(w.shows.length, 'output')}</span>}
         </>}
       </div>
     </div>
     <div className="hm-web-foot" onClick={(e) => e.stopPropagation()}>
-      <button type="button" className="hm-web-go" data-fx="magnet" disabled={!w.on} onClick={open} title={w.on ? `Open “${title}” in a new tab` : 'Switched off'}>{w.on ? 'Open interface' : 'Switched off'}<Icon name="chevron" size={13} /></button>
-      <button type="button" className="hm-ic solid" title="Copy the link to this web interface" aria-label="Copy the link" disabled={!w.on} onClick={() => copyWeb(p.id, w.id, title)}><Icon name="link" size={15} /></button>
+      <button type="button" className="hm-web-url" title={`Copy the link: ${location.host}/webapp/${p.id}`} aria-label="Copy the link to this web interface" disabled={!w.on} onClick={() => copyWeb(p.id, w.id, title)}><Icon name="link" size={14} /><span>/webapp/{p.id}</span></button>
       <button type="button" className="hm-ic solid" title={`Open the project “${p.name}” on the canvas`} aria-label="Open the project on the canvas" onClick={() => onOpenProject(p.id)}><Icon name="grid" size={15} /></button>
+      <button type="button" className="hm-web-go" disabled={!w.on} onClick={open} aria-label="Open the web interface" title={w.on ? `Open “${title}” in a new tab` : 'Switched off'}>{w.on ? 'Open' : 'Off'}<Icon name="chevron" size={13} /></button>
     </div>
   </article>);
 }
@@ -292,7 +298,7 @@ function Featured({ p, d, why, at, group, pinned, onOpen, onPin }) {
   return (<article className={`hm-feat ${d?.running ? 'run' : ''}`} data-fx="glow tilt" style={{ '--h': hue }} tabIndex={0} role="link" aria-label={`Open ${p.name}, the project you touched last`}
     onClick={(e) => { if (e.currentTarget.contains(e.target)) onOpen(p.id); }} onKeyDown={clickKey(() => onOpen(p.id))}
     onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)} onFocus={() => setHov(true)} onBlur={() => setHov(false)}>
-    <Fx /><i className="hm-hud tl" aria-hidden="true" /><i className="hm-hud tr" aria-hidden="true" /><i className="hm-hud bl" aria-hidden="true" /><i className="hm-hud br" aria-hidden="true" />
+    <Fx />
     <div className="hm-feat-cover"><div className="hm-cover-bg" /><Thumb pid={p.id} d={d} big />
       {hov && d?.cover && <video className={`hm-vid ${ready ? 'on' : ''}`} src={`${d.cover.url}?v=${Math.round(d.cover.v)}`} muted loop playsInline autoPlay preload="metadata" tabIndex={-1}
         onLoadedMetadata={(e) => { try { const v = e.currentTarget; if (v.duration > 1) v.currentTime = Math.min(v.duration * 0.3, 12); } catch { /* not seekable yet */ } }} onPlaying={() => setReady(true)} />}
@@ -301,15 +307,15 @@ function Featured({ p, d, why, at, group, pinned, onOpen, onPin }) {
       <button type="button" className={`hm-ic star ${pinned ? 'on' : ''}`} title={pinned ? 'Unpin' : 'Pin to the top'} aria-label={pinned ? 'Unpin' : 'Pin to the top'} aria-pressed={pinned} onClick={() => onPin(p.id)}><Icon name="star" size={15} /></button>
       {d?.lastRender && <button type="button" className="hm-ic" title={`Download the latest video (rendered ${ago(d.lastRender.at)})`} aria-label="Download the latest video" onClick={() => downloadLatest(p)}><Icon name="download" size={15} /></button>}
     </div>
-    <div className="hm-feat-main">
-      <div className="hm-feat-eyebrow"><span className="hm-chip cont"><Icon name="clock" size={10} /> Latest</span>
+    <div className="hm-feat-eyebrow"><span className="hm-chip cont"><Icon name="clock" size={10} /> Latest</span>
         {d?.running > 0 && <span className="hm-chip live" title={d.runningNow?.text || ''}><i />Running{d.running > 1 ? ` · ${d.running}` : ''}</span>}
-        <span className="hm-feat-when" title={when(at)}>{why} {ago(at)}</span></div>
+        <span className="hm-chip" title={when(at)}>{why} {ago(at)}</span></div>
+    <div className="hm-feat-main"><div className="hm-feat-txt">
       <h3 title={p.name}>{p.name}</h3>
       <div className="hm-feat-meta">{group && <span className="hm-grp"><Icon name="folder" size={13} />{group}</span>}{d?.ratio && <span>{d.ratio}{d.size ? ` · ${d.size}p` : ''}</span>}
         {stats.map(([ic, n, l], k) => <span key={k}>{ic}<b>{n}</b><em>{l}</em></span>)}{d && !stats.length && <span><em>Empty canvas</em></span>}</div>
       {d?.running > 0 && <div className="hm-prog" title={d.runningNow?.text || d.runningNow?.label}><i style={{ width: `${Math.max(6, Math.round((d.runningNow?.progress || 0) * 100))}%` }} /></div>}
-      <div className="hm-feat-cta" onClick={(e) => e.stopPropagation()}>
+      </div><div className="hm-feat-cta" onClick={(e) => e.stopPropagation()}>
         <button type="button" className="hm-btn primary" data-fx="magnet" onClick={() => onOpen(p.id)}>Open canvas<Icon name="chevron" size={14} /></button>
         {webs.slice(0, 3).map((w) => <button type="button" key={w.id} className="hm-feat-web" disabled={!w.on} title={w.on ? `Open the web interface “${webTitle(w, p)}” in a new tab` : 'Switched off'} onClick={() => openWeb(p.id, w.id, webTitle(w, p))}><Icon name="globe" size={14} /><span>{webTitle(w, p)}</span><em>↗</em></button>)}
         {webs.length > 3 && <span className="hm-feat-more">+{webs.length - 3} more below</span>}
@@ -327,27 +333,6 @@ function Mini({ p, d, at, i = 0, onOpen }) {
     {n > 0 && <span className="hm-mini-w" title={`${n} web ${n === 1 ? 'interface' : 'interfaces'}`}><Icon name="globe" size={12} />{n}</span>}
     <Icon name="chevron" size={14} />
   </button>);
-}
-
-// ---------- dialogs ----------
-function NewProjectDialog({ groups, initialGroup, onCreate, onClose }) {
-  const [name, setName] = useState(''); const [group, setGroup] = useState(initialGroup || ''); const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
-  const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await onCreate(name.trim(), group || null); onClose(); } catch (x) { setErr(x.message); setBusy(false); } };
-  return (<Modal title="New project" onClose={onClose}><form onSubmit={go} className="form">
-    <input autoFocus placeholder="Project name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-label="Project name" />
-    {groups.length > 0 && <div className="hm-dgroups" role="radiogroup" aria-label="Group">
-      <button type="button" role="radio" aria-checked={!group} className={!group ? 'on' : ''} onClick={() => setGroup('')}>Ungrouped</button>
-      {groups.map((g) => <button type="button" role="radio" aria-checked={group === g.id} key={g.id} className={group === g.id ? 'on' : ''} onClick={() => setGroup(g.id)}>{g.name}</button>)}
-    </div>}
-    {err && <div className="err">{err}</div>}
-    <button className="primary" disabled={!name.trim() || busy}>{busy ? 'Creating…' : 'Create and open'}</button></form></Modal>);
-}
-function GroupNameDialog({ title, initial, onSubmit, onClose }) {
-  const [name, setName] = useState(initial || ''); const [err, setErr] = useState('');
-  const go = async (e) => { e.preventDefault(); try { await onSubmit(name.trim()); onClose(); } catch (x) { setErr(x.message); } };
-  return (<Modal title={title} onClose={onClose}><form onSubmit={go} className="form">
-    <input autoFocus placeholder="Group name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Group name" />
-    {err && <div className="err">{err}</div>}<button className="primary" disabled={!name.trim()}>Save</button></form></Modal>);
 }
 
 const greeting = (h) => (h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening');
@@ -392,26 +377,31 @@ function Palette({ items, onClose }) {
 }
 
 // ---------- overview: numbers that count up, and what the studio did over the last two weeks ----------
-function Stat({ cls, icon, value, plus, label, live }) {
+// One number: how many there are, and below it the share of them that matters (`part`, `note`) as a thin line.
+function Stat({ value, plus, label, part, of, note, tone = '' }) {
   const v = useCountUp(value);
-  return (<div className={`hm-stat rv ${live ? 'live' : ''}`} data-fx="glow"><Fx /><span className={`ico ${cls}`}><Icon name={icon} size={17} /></span><div><b>{v}{plus && <em>+</em>}</b><small>{label}</small></div></div>);
+  return (<div className={`hm-num ${tone}`}><b>{v}{plus && <em>+</em>}</b><span>{label}</span><i aria-hidden="true"><u style={{ '--v': of ? Math.min(1, part / of) : 0 }} /></i><small>{note}</small></div>);
 }
 function Activity({ days }) {
   const total = days.reduce((a, n) => a + n, 0); const max = Math.max(1, ...days); const today = new Date();
   return (<div className="hm-actp rv" data-fx="glow"><Fx />
     <div className="hm-actp-h"><span>Activity</span><small>{total ? `${total} ${total === 1 ? 'run' : 'runs'} in ${DAYS} days` : `No runs in the last ${DAYS} days`}</small></div>
     <div className="hm-bars" role="img" aria-label={`Runs per day over the last ${DAYS} days`}>{days.map((n, k) => { const d = new Date(today); d.setDate(today.getDate() - (DAYS - 1 - k));
-      return <i key={k} className={k === DAYS - 1 ? 'now' : ''} style={{ '--v': Math.max(0.07, n / max), '--k': k }} title={`${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: ${n} ${n === 1 ? 'run' : 'runs'}`} />; })}</div>
+      return <span key={k} className={`hm-bar ${k === DAYS - 1 ? 'now' : ''}`} style={{ '--v': n ? Math.max(0.16, n / max) : 0, '--k': k }}><em>{n} · {d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })}</em><u><i /></u></span>; })}</div>
     <div className="hm-actp-f"><span>{DAYS} days ago</span><span>Today</span></div></div>);
 }
 
 
 // ---------- the page ----------
+// "Studio" is the name of the canvas screen only: the browser tab says just SceneClaw while Home is open
+function TabTitle() { useEffect(() => { const was = document.title; document.title = 'SceneClaw'; return () => { document.title = was; }; }, []); return null; }
+
 export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDeleted, onCreated }) {
-  const details = useHomeDetails(); const searchRef = useRef(); const pick = useRef();
-  const [view, setViewState] = useState(getView); const [q, setQ] = useState(''); const [pins, setPinsState] = useState(getPins); const [dlg, setDlg] = useState(null); const [pct, setPct] = useState(null);
+  const details = useHomeDetails(); const searchRef = useRef();
+  const [view, setViewState] = useState(getView); const [q, setQ] = useState(''); const [pins, setPinsState] = useState(getPins); const [dlg, setDlg] = useState(null);
   const [tick, setTick] = useState(0); // re-renders the "x minutes ago" labels
   const [webAll, setWebAll] = useState(false); const [pal, setPal] = useState(false); const [leaving, setLeaving] = useState(false);
+  const [drag, setDrag] = useState(null); const [over, setOver] = useState(null); // the project card being dragged, and the group under it
   const rootRef = useRef(); const sentinel = useRef(); const gridRef = useRef(); const webRef = useRef(); const filtersRef = useRef(); const segRef = useRef();
   const setV = (patch) => setViewState((v) => { const n = { ...v, ...patch }; setView(n); return n; });
   const list = projects || []; const groups = gdata?.groups || [];
@@ -458,19 +448,26 @@ export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDe
   const togglePin = (id) => setPinsState((cur) => { const n = cur.includes(id) ? cur.filter((x) => x !== id) : [id, ...cur]; setPins(n); return n; });
   const move = async (id, g) => { try { await api.assignProject(id, g); await onChanged(); toast('Moved', `${byId[id]?.name || id} → ${g ? groups.find((x) => x.id === g)?.name : 'Ungrouped'}`); } catch (e) { toast('Could not move it', e.message, 'error'); } };
   const changed = (id) => { forgetDetails(id); onChanged(); };
+  // drag a card onto a group (a chip above, or the bar that shows at the bottom while dragging). The state is set a tick later: changing
+  // the page inside dragstart makes Chrome drop the drag.
+  const dragCard = (id) => setTimeout(() => { setDrag(id); if (!id) setOver(null); }, 0);
+  const dropOn = (key, gid) => ({ // gid null = Ungrouped
+    onDragOver: (e) => { if (!drag || (groupOf[drag] || null) === gid) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== key) setOver(key); },
+    onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver((o) => (o === key ? null : o)); },
+    onDrop: (e) => { if (!drag) return; e.preventDefault(); setDrag(null); setOver(null); move(drag, gid); }, // cleared here too: a card that leaves the list never gets dragend
+  });
   const create = async (name, group) => { const p = await api.createProject(name); if (group) await api.assignProject(p.id, group).catch(() => {}); await onChanged(); onCreated(p); };
   const dupOf = (id) => async (nid) => { if (groupOf[id]) await api.assignProject(nid, groupOf[id], id).catch(() => {}); await onChanged(); onOpen(nid); };
-  const doImport = async (file) => {
-    if (!file) return; setPct(0);
-    try { const r = await importPackage(file, setPct, filter !== 'all' && filter !== UNGROUPED ? filter : ''); await onChanged(); toast(r.kind === 'group' ? 'Group imported' : 'Project imported', r.projects.map((p) => p.name).join(', ')); }
-    catch (e) { toast('Could not import the ZIP', e.message, 'error'); } finally { setPct(null); if (pick.current) pick.current.value = ''; }
-  };
+  const imp = useImportPackage({ group: filter !== 'all' && filter !== UNGROUPED ? filter : '', onDone: () => onChanged() }); const { pct } = imp;
   const open = (id) => { if (leaving) return; if (reducedMotion()) return onOpen(id); setLeaving(true); setTimeout(() => onOpen(id), 190); setTimeout(() => setLeaving(false), 1600); }; // a short ease-out, then the canvas
   const cur = groups.find((g) => g.id === filter);
   const saveGroups = async (next) => { try { await api.saveGroups(next); await onChanged(); } catch (e) { toast('Group error', e.message, 'error'); throw e; } };
+  const delGroup = async (g) => { const n = counts[g.id] || 0;
+    if (!(await ask(`Delete the group “${g.name}”?`, { text: n ? `Its ${plural(n, 'project')} ${n === 1 ? 'is' : 'are'} not deleted, ${n === 1 ? 'it moves' : 'they move'} to Ungrouped.` : 'It is empty.', ok: 'Delete group', danger: true }))) return;
+    try { await saveGroups(groups.filter((x) => x.id !== g.id)); setV({ filter: 'all' }); toast('Group deleted', g.name); } catch { /* shown */ } };
 
   const card = (p, i, opts = {}) => <Card key={`${opts.key || ''}${p.id}`} p={p} d={details.get(p.id)} i={i} list={view.mode === 'list' && !opts.big} big={opts.big} label={opts.label} pinned={pins.includes(p.id)} group={groupOf[p.id] || null} groups={groups}
-    onOpen={open} onPin={togglePin} onMove={move} onChanged={changed} onDeleted={(id) => { setPinsState((c) => { const n = c.filter((x) => x !== id); setPins(n); return n; }); forgetDetails(id); onDeleted(id); }} onDup={dupOf(p.id)} />;
+    onOpen={open} onPin={togglePin} onMove={move} onNewGroup={(id) => setDlg({ kind: 'group', move: id })} onDrag={dragCard} onChanged={changed} onDeleted={(id) => { setPinsState((c) => { const n = c.filter((x) => x !== id); setPins(n); return n; }); forgetDetails(id); onDeleted(id); }} onDup={dupOf(p.id)} />;
 
   // ---- motion ----
   usePointerFx(rootRef); useReveal(rootRef);
@@ -482,7 +479,8 @@ export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDe
   // ---- what the jump palette offers ----
   const palItems = [
     { key: 'a-new', kind: 'action', icon: 'plus', title: 'New project', sub: 'Create a project and open its canvas', run: () => setDlg({ kind: 'new' }) },
-    { key: 'a-imp', kind: 'action', icon: 'upload', title: 'Import a ZIP', sub: 'A project or group made by “Share as ZIP”', run: () => pick.current?.click() },
+    { key: 'a-imp', kind: 'action', icon: 'upload', title: 'Import a project or group', sub: 'A .sceneclaw file somebody shared, or an older .zip', run: imp.open },
+    { key: 'a-chk', kind: 'action', icon: 'pen', title: 'Check a signed PDF', sub: 'Does it belong to a file you shared, and is it unchanged?', run: () => setDlg({ kind: 'check' }) },
     { key: 'a-mode', kind: 'action', icon: view.mode === 'grid' ? 'list' : 'grid', title: view.mode === 'grid' ? 'Show projects as a list' : 'Show projects as a grid', run: () => setV({ mode: view.mode === 'grid' ? 'list' : 'grid' }) },
     { key: 'a-grp', kind: 'action', icon: 'folder', title: 'New group', sub: 'Group projects together', run: () => setDlg({ kind: 'group' }) },
     ...[...list].sort(sorters.activity).map((p) => ({ key: `p-${p.id}`, kind: 'project', icon: 'film', title: p.name, sub: [gname(p.id), touch(p).at ? `${touch(p).why} ${ago(touch(p).at)}` : ''].filter(Boolean).join(' · '), at: touch(p).at, hint: pins.includes(p.id) ? 'pinned' : '', run: () => open(p.id) })),
@@ -491,24 +489,24 @@ export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDe
 
   const hour = new Date().getHours(); const dateText = new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   const loading = projects === null;
-  const total = (f) => list.reduce((a, p) => a + (f(details.get(p.id)) || 0), 0);
+  const videos = list.reduce((a, p) => a + (details.get(p.id)?.renders || 0), 0); const withVideo = list.filter((p) => details.get(p.id)?.renders > 0).length;
   return (<div className={`hm ${leaving ? 'leaving' : ''}`} data-testid="home" ref={rootRef}>
-    <input ref={pick} type="file" accept=".zip,application/zip" hidden onChange={(e) => doImport(e.target.files?.[0])} />
+    {imp.view}
     <div className="hm-wrap">
       <div className="hm-bg" aria-hidden="true"><Silk /><div className="hm-gridlines" /><div className="hm-grain" /></div>
       <section className="hm-hero">
         <div className="hm-hero-copy">
           <div className="hm-eyebrow"><i className="hm-dot" /><b>Home</b><em>{dateText}</em></div>
           <div className="hm-brandrow">
-            <button type="button" className="hm-logo" onClick={onAbout} title="What is SceneClaw Studio? Click for a short animated tour" aria-label="About SceneClaw Studio"><img src="/logo.svg" alt="" width="64" height="64" /></button>
-            <h1 aria-label="SceneClaw Studio">{['SceneClaw', 'Studio'].map((w, k) => <span className="hm-w" key={k} aria-hidden="true"><span style={{ '--k': k }}>{w}</span></span>)}</h1>
+            <button type="button" className="hm-logo" onClick={onAbout} title="What is SceneClaw?" aria-label="About SceneClaw"><Crab size={88} /></button>
+            <h1 aria-label="SceneClaw"><TabTitle /><span className="hm-w" aria-hidden="true"><span style={{ '--k': 0 }}>SceneClaw</span></span></h1>
           </div>
           <div className="hm-greet">{greeting(hour)}<i>.</i></div>
           <p>{loading ? 'Loading your projects…' : list.length ? <>{plural(list.length, 'project')}{groups.length ? ` in ${plural(groups.length, 'group')}` : ''}{runningNow > 0 ? <> · <b className="hm-live">{runningNow} running right now</b></> : week > 0 && done ? ` · ${week} touched this week` : ''}.</> : 'Nothing here yet. Your projects will live on this page.'}</p>
         </div>
         <div className="hm-hero-act">
           <span className="hm-bell"><NotifyToggle /></span>
-          <button type="button" className="hm-btn" data-fx="magnet" onClick={() => pick.current?.click()} disabled={pct != null} title="Import a project or group ZIP made by “Share as ZIP”"><Icon name="upload" size={15} />{pct != null ? `Importing ${Math.round(pct * 100)}%` : 'Import ZIP'}</button>
+          <button type="button" className="hm-btn" data-fx="magnet" onClick={imp.open} disabled={pct != null} title="Import a shared project or group (.sceneclaw or .zip)"><Icon name="upload" size={15} />{pct != null ? `Importing ${Math.round(pct * 100)}%` : 'Import'}</button>
           <button type="button" className="hm-btn primary" data-fx="magnet" onClick={() => setDlg({ kind: 'new' })}><Icon name="plus" size={15} />New project</button>
         </div>
       </section>
@@ -526,48 +524,50 @@ export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDe
       {/* the groups, right under the search: pick one without scrolling past the web interfaces */}
       {list.length > 0 && <div className="hm-filters hm-filters-top hm-slide" role="tablist" aria-label="Groups" ref={filtersRef}>
         <button type="button" role="tab" aria-selected={filter === 'all'} className={filter === 'all' ? 'on' : ''} onClick={() => setV({ filter: 'all' })}>All<em>{counts.all}</em></button>
-        {groups.map((g) => <button type="button" role="tab" aria-selected={filter === g.id} key={g.id} className={filter === g.id ? 'on' : ''} onClick={() => setV({ filter: g.id })}>{g.name}<em>{counts[g.id]}</em></button>)}
-        <button type="button" role="tab" aria-selected={filter === UNGROUPED} className={filter === UNGROUPED ? 'on' : ''} onClick={() => setV({ filter: UNGROUPED })}>Ungrouped<em>{counts[UNGROUPED]}</em></button>
+        {groups.map((g) => <button type="button" role="tab" aria-selected={filter === g.id} key={g.id} className={`${filter === g.id ? 'on' : ''} ${over === `c-${g.id}` ? 'drop' : ''}`} onClick={() => setV({ filter: g.id })} {...dropOn(`c-${g.id}`, g.id)}>{g.name}<em>{counts[g.id]}</em></button>)}
+        <button type="button" role="tab" aria-selected={filter === UNGROUPED} className={`${filter === UNGROUPED ? 'on' : ''} ${over === 'c-' ? 'drop' : ''}`} onClick={() => setV({ filter: UNGROUPED })} {...dropOn('c-', null)}>Ungrouped<em>{counts[UNGROUPED]}</em></button>
         <span className="grow" />
         <button type="button" className="hm-chipbtn" onClick={() => setDlg({ kind: 'group' })}><Icon name="plus" size={13} />New group</button>
         {cur && <Pop icon="settings" label="Group options" title={`Options for the group “${cur.name}”`} className="txt">{(close) => (<>
           <button className="menu-item" role="menuitem" onClick={() => { close(); setDlg({ kind: 'rename', g: cur }); }}>Rename group…</button>
-          <button className="menu-item" role="menuitem" onClick={() => { close(); setDlg({ kind: 'share', g: cur }); }}>Share group as ZIP…</button>
-          <button className="menu-item danger-text" role="menuitem" onClick={() => { close(); setDlg({ kind: 'delgroup', g: cur }); }}>Delete group (keeps projects)</button>
+          <button className="menu-item" role="menuitem" onClick={() => { close(); setDlg({ kind: 'share', g: cur }); }}>Share group…</button>
+          <button className="menu-item" role="menuitem" onClick={() => { close(); setDlg({ kind: 'details', g: cur }); }}>Details &amp; terms…</button>
+          <button className="menu-item danger-text" role="menuitem" onClick={() => { close(); delGroup(cur); }}>Delete group (keeps projects)</button>
         </>)}</Pop>}
       </div>}
 
 
       {feat && !flat && <div className={`hm-top rv ${side.length ? '' : 'solo'}`}>
         <Featured p={feat} d={details.get(feat.id)} why={touch(feat).why} at={touch(feat).at} group={gname(feat.id)} pinned={pins.includes(feat.id)} onOpen={open} onPin={togglePin} />
-        {side.length > 0 && <div className="hm-side" role="region" aria-label="Jump back in"><h2><Icon name="clock" size={15} />Jump back in</h2>{side.map((x, k) => <Mini key={x.id} i={k} p={x} d={details.get(x.id)} at={touch(x).at} onOpen={open} />)}</div>}
+        {side.length > 0 && <div className="hm-side" role="region" aria-label="Jump back in"><h2>Jump back in</h2>{side.map((x, k) => <Mini key={x.id} i={k} p={x} d={details.get(x.id)} at={touch(x).at} onOpen={open} />)}</div>}
       </div>}
 
       {webItems.length > 0 && <section className="hm-sec rv" aria-label="Web interfaces">
-        <div className="hm-tools"><h2><Icon name="globe" size={15} />Web interfaces<span className="hm-count">{webItems.length}</span></h2><span className="hm-hint">Open a project’s page without opening its canvas</span></div>
+        <div className="hm-tools"><h2>Web interfaces<span className="hm-count">{webItems.length}</span></h2><span className="hm-hint">Open a project’s page without opening its canvas</span></div>
         <div className="hm-webs" ref={webRef}>{webShown.map((x, i) => <WebCard key={`${x.p.id}/${x.w.id}`} {...x} i={i} running={details.get(x.p.id)?.running > 0} onOpenProject={open} />)}</div>
         {webItems.length > WEB_FIRST && <div className="hm-webs-more"><button type="button" className="hm-btn" aria-expanded={webAll} onClick={() => setWebAll((v) => !v)}>{webAll ? 'Show fewer' : `Show all ${webItems.length} web interfaces`}</button></div>}
       </section>}
 
       {list.length > 0 && <section className="hm-stats-row" aria-label="Overview">
-        <div className="hm-tiles">
-          <Stat cls="a" icon="grid" value={list.length} label="Projects" />
-          <Stat cls="b" icon="clock" value={week} label="Active this week" />
-          <Stat cls="c" icon="play" value={total((d) => d?.renders)} plus={!done} label="Videos rendered" />
-          {webTotal > 0 && <Stat cls="e" icon="globe" value={webTotal} label={webOn === webTotal ? 'Web interfaces' : `Web interfaces · ${webOn} serving`} />}
-          <Stat cls="d" icon="spark" value={runningNow} live={runningNow > 0} label={runningNow ? 'Running now' : 'Nothing running'} />
+        <div className="hm-tiles rv" data-fx="glow"><Fx />
+          <div className="hm-ov-h"><span>Overview</span><small className={runningNow ? 'live' : ''}><i />{runningNow ? `${runningNow} running now` : 'Nothing running'}</small></div>
+          <div className="hm-nums">
+            <Stat value={list.length} label={list.length === 1 ? 'Project' : 'Projects'} part={week} of={list.length} note={`${week} active this week`} tone="hot" />
+            <Stat value={videos} plus={!done} label={videos === 1 ? 'Video rendered' : 'Videos rendered'} part={withVideo} of={list.length} note={withVideo ? `in ${plural(withVideo, 'project')}` : 'None yet'} />
+            {webTotal > 0 && <Stat value={webTotal} label={webTotal === 1 ? 'Web interface' : 'Web interfaces'} part={webOn} of={webTotal} note={`${webOn === webTotal && webTotal > 1 ? 'All' : webOn} serving`} tone="on" />}
+          </div>
         </div>
         <Activity days={days} />
       </section>}
 
       {pinned.length > 0 && !flat && <section className="hm-sec rv">
-        <h2><Icon name="star" size={15} />Pinned</h2>
+        <h2>Pinned</h2>
         <div className={`hm-grid ${view.mode}`}>{pinned.map((p, i) => card(p, i, { key: 'p-' }))}</div>
       </section>}
 
       <section className="hm-sec">
         {list.length > 0 && <div className="hm-tools">
-          <h2><Icon name="folder" size={15} />{flat ? (needle ? 'Results' : cur ? cur.name : filter === UNGROUPED ? 'Ungrouped' : 'Projects') : pinned.length ? 'Everything else' : 'All projects'}<span className="hm-count">{flat ? shown.length : rest.length}</span></h2>
+          <h2>{flat ? (needle ? 'Results' : cur ? cur.name : filter === UNGROUPED ? 'Ungrouped' : 'Projects') : pinned.length ? 'Everything else' : 'All projects'}<span className="hm-count">{flat ? shown.length : rest.length}</span></h2>
           <span className="grow" />
           <div className="hm-sort"><span>Sort</span><select value={view.sort} onChange={(e) => setV({ sort: e.target.value })} aria-label="Sort projects">{SORTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
           <div className="hm-seg hm-slide" role="group" aria-label="Layout" ref={segRef}>
@@ -579,7 +579,7 @@ export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDe
           : ordered.length ? <div className={`hm-grid ${view.mode}`} ref={gridRef}>{ordered.map((p, i) => card(p, i))}</div>
           : list.length === 0 ? (<div className="hm-empty">
               <svg viewBox="0 0 320 120" aria-hidden="true"><path d="M70,60 C120,60 130,30 170,30" className="hm-sk-edge draw" /><path d="M170,30 C210,30 220,60 262,60" className="hm-sk-edge draw" /><path d="M170,30 C190,80 130,90 170,92" className="hm-sk-edge draw" />
-                <rect className="pop" style={{ '--k': 0 }} x="30" y="44" width="52" height="32" rx="9" fill="#34d399" fillOpacity=".85" /><rect className="pop" style={{ '--k': 1 }} x="146" y="14" width="56" height="32" rx="9" fill="#8b6cff" fillOpacity=".9" /><rect className="pop" style={{ '--k': 2 }} x="146" y="76" width="56" height="32" rx="9" fill="#38bdf8" fillOpacity=".8" /><rect className="pop" style={{ '--k': 3 }} x="238" y="44" width="52" height="32" rx="9" fill="#fb7185" fillOpacity=".85" /></svg>
+                <rect className="pop" style={{ '--k': 0 }} x="30" y="44" width="52" height="32" rx="9" fill="#34d399" fillOpacity=".85" /><rect className="pop" style={{ '--k': 1 }} x="146" y="14" width="56" height="32" rx="9" fill="#d9543a" fillOpacity=".9" /><rect className="pop" style={{ '--k': 2 }} x="146" y="76" width="56" height="32" rx="9" fill="#38bdf8" fillOpacity=".8" /><rect className="pop" style={{ '--k': 3 }} x="238" y="44" width="52" height="32" rx="9" fill="#fb7185" fillOpacity=".85" /></svg>
               <h3>Start your first video</h3><p>A project is a canvas of nodes: media, prompts, agents and tools that end in a finished video.</p>
               <button type="button" className="hm-btn primary" onClick={() => setDlg({ kind: 'new' })}><Icon name="plus" size={15} />Create a project</button></div>)
           : (<div className="hm-empty slim"><h3>{needle ? <>No project matches “{q}”</> : 'This group has no projects yet'}</h3><p>{needle ? 'Search looks at project names, group names and web interface names.' : 'Move a project here from its card, or create a new one.'}</p>
@@ -587,12 +587,17 @@ export default function Home({ projects, gdata, onAbout, onOpen, onChanged, onDe
       </section>
     </div>
 
+    {drag && groups.length > 0 && createPortal(<div className="hm-drop" role="group" aria-label="Move to group">
+      <b>Move to</b>
+      {[...groups, { id: null, name: 'Ungrouped' }].map((g) => { const here = (groupOf[drag] || null) === g.id; return (
+        <span key={g.id || ''} className={`${here ? 'here' : ''} ${over === `b-${g.id || ''}` ? 'drop' : ''}`} {...dropOn(`b-${g.id || ''}`, g.id)}><Icon name={here ? 'check' : 'folder'} size={14} />{g.name}</span>); })}
+    </div>, document.body)}
     {pal && <Palette items={palItems} onClose={() => setPal(false)} />}
-    {dlg?.kind === 'new' && <NewProjectDialog groups={groups} initialGroup={cur?.id} onCreate={create} onClose={() => setDlg(null)} />}
-    {dlg?.kind === 'group' && <GroupNameDialog title="New group" onClose={() => setDlg(null)} onSubmit={async (name) => { const old = new Set(groups.map((g) => g.id)); const out = await api.saveGroups([...groups, { name, projects: [] }]); await onChanged(); const made = (out?.groups || []).find((g) => !old.has(g.id)); if (made) setV({ filter: made.id }); }} />}
-    {dlg?.kind === 'rename' && <GroupNameDialog title="Rename group" initial={dlg.g.name} onClose={() => setDlg(null)} onSubmit={(name) => saveGroups(groups.map((g) => (g.id === dlg.g.id ? { ...g, name } : g)))} />}
+    {dlg?.kind === 'new' && <NameDialog title="New project" label="Project name" action="Create and open" working="Creating…" groups={groups} group={cur?.id} onSubmit={create} onClose={() => setDlg(null)} />}
+    {dlg?.kind === 'group' && <NameDialog title="New group" sub={dlg.move ? `For “${byId[dlg.move]?.name || dlg.move}”` : ''} label="Group name" action="Create" onClose={() => setDlg(null)} onSubmit={async (name) => { if (dlg.move) { const g = await api.moveToNewGroup(dlg.move, name); await onChanged(); toast('Moved', `${byId[dlg.move]?.name || dlg.move} → ${g.name}`); return; } const old = new Set(groups.map((g) => g.id)); const out = await api.saveGroups([...groups, { name, projects: [] }]); await onChanged(); const made = (out?.groups || []).find((g) => !old.has(g.id)); if (made) setV({ filter: made.id }); }} />}
+    {dlg?.kind === 'rename' && <NameDialog title="Rename group" label="Group name" action="Rename" initial={dlg.g.name} onClose={() => setDlg(null)} onSubmit={(name) => saveGroups(groups.map((g) => (g.id === dlg.g.id ? { ...g, name } : g)))} />}
     {dlg?.kind === 'share' && <SharePackageDialog kind="group" id={dlg.g.id} name={dlg.g.name} onClose={() => setDlg(null)} />}
-    {dlg?.kind === 'delgroup' && <Modal title="Delete group" onClose={() => setDlg(null)}><div className="form"><div>Delete the group <b>{dlg.g.name}</b>? Its {plural(counts[dlg.g.id] || 0, 'project')} will not be deleted, they move to Ungrouped.</div>
-      <div className="row"><button className="danger" onClick={async () => { try { await saveGroups(groups.filter((g) => g.id !== dlg.g.id)); setV({ filter: 'all' }); toast('Group deleted', dlg.g.name); setDlg(null); } catch { /* shown */ } }}>Delete group</button><button className="ghost" onClick={() => setDlg(null)}>Cancel</button></div></div></Modal>}
+    {dlg?.kind === 'check' && <CheckSigned onClose={() => setDlg(null)} />}
+    {dlg?.kind === 'details' && <DetailsWindow kind="group" id={dlg.g.id} name={dlg.g.name} onClose={() => setDlg(null)} />}
   </div>);
 }

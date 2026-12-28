@@ -9,6 +9,7 @@ import NumberField from './NumberField.jsx';
 //   Fish Voice Profile    audio samples (Media nodes) in  → a voice on the Fish Audio account → its ID, as a text Variable
 //   Fish Voice Clone      a script + a voice ID in        → speech with that voice → a Media node
 //   Fish Scripting Agent  a script + instructions in      → the same script with Fish Audio tags ([break], <slow> ...) → a Variable
+import { DELAY_TAG, delaysIn } from '../../lib/delays.js';
 const SRC = { finish: 'On Finish', fail: 'On Fail', receive: 'Webhook · On Finish', true: 'True', false: 'False' };
 const rid = () => Math.random().toString(36).slice(2, 6);
 const wiredTo = (project, node, key) => { const e = project.edges.find((x) => x.target === node.id && x.targetHandle === `${OPT_PREFIX}${key}`); return e ? project.nodes.find((n) => n.id === e.source) : null; };
@@ -133,24 +134,29 @@ function VoiceLibrary({ d, update, voice }) {
 
 // ---- Fish Voice Clone ------------------------------------------------------------------------------------------------------------------
 const MODEL_NOTE = { 's3-pro': 's3-pro · $15 per million UTF-8 bytes of text (needs API credit)', 's3-pro-free': 's3-pro-free · same model, $0, fair-use limits' };
+// also the panel of Fish Patched Generation (delay-patch): the same node plus <delay …> tags
 export function FishCloneSection({ project, node, update, runs, startRun, openRun }) {
+  const patched = node.type === 'fishpatch';
   const d = node.data || {}; const [err, setErr] = useState(''); const [mine, setMine] = useState(null); const [confirmDel, setConfirmDel] = useState(false); const [delMsg, setDelMsg] = useState(null);
-  const script = d.script || ''; const words = script.trim() ? script.trim().split(/\s+/).length : 0; const bytes = new TextEncoder().encode(script.trim()).length;
+  const script = d.script || ''; const said = (patched ? script.replace(DELAY_TAG, ' ') : script).trim(); // delay tags are not sent to Fish
+  const words = said ? said.split(/\s+/).length : 0; const bytes = new TextEncoder().encode(said).length; const delays = patched ? delaysIn(script) : null;
   const scriptWire = wiredTo(project, node, 'script'); const voiceWire = wiredTo(project, node, 'voice'); const model = MODEL_NOTE[d.model] ? d.model : 's3-pro';
   const loadMine = () => { setMine({ loading: true }); api.fishVoices().then(setMine).catch((e) => setMine({ ok: false, error: e.message, voices: [] })); };
   useEffect(() => { if (!voiceWire) loadMine(); }, [node.id]); // eslint-disable-line react-hooks/exhaustive-deps -- the list of your voices is there as soon as the panel opens
   const delVoice = async () => { setDelMsg(null); try { await api.fishDeleteVoice(voice); setDelMsg({ text: 'Voice deleted from your Fish Audio account.' }); update({ voice: '' }); loadMine(); } catch (e) { setDelMsg({ bad: true, text: e.message }); } finally { setConfirmDel(false); } };
-  const runs_ = (runs || []).filter((r) => r.node === node.id && r.kind === 'fishclone'); const live = runs_.some((r) => r.status === 'running'); const last = runs_[0];
+  const runs_ = (runs || []).filter((r) => r.node === node.id && r.kind === node.type); const live = runs_.some((r) => r.status === 'running'); const last = runs_[0];
   const voice = (d.voice || '').trim(); const voiceLabelShown = !voiceWire && d.voiceLabel && d.voiceLabelId === voice; // the name of a voice picked from the library (not shown once the ID is edited)
-  const go = async () => { setErr(''); try { await startRun(node.id, { kind: 'fishclone', node: node.id, text: script.trim(), voice, model, format: d.format || 'mp3', fileName: (d.mediaName || '').trim(), srt: d.srt === true, temperature: d.temperature, topP: d.topP }); } catch (e) { setErr(e.message); } };
+  const go = async () => { setErr(''); try { await startRun(node.id, { kind: node.type, node: node.id, text: script.trim(), voice, model, format: d.format || 'mp3', fileName: (d.mediaName || '').trim(), srt: d.srt === true, temperature: d.temperature, topP: d.topP }); } catch (e) { setErr(e.message); } };
   return (<>
+    {patched && <div className="muted small">Fish Voice Clone <b>with delays</b>: write <code>&lt;delay 5s&gt;</code> or <code>&lt;delay 1m&gt;</code> anywhere in the script and exactly that much silence is put there. Fish Audio never sees those tags: the script is spoken in pieces and joined on this computer. <code>[break]</code> and <code>[long-break]</code> are Fish's own pauses and work as usual.</div>}
     <div className="muted small">Speaks a script in a voice that already exists on your Fish Audio account: the one a <b>Fish Voice Profile</b> made, or any voice ID. The audio is saved in Files → Media and delivered as a <b>Media</b> node. Wire the script to <b>Script</b> and the voice ID to <b>Voice ID</b> on the left.</div>
     <FishKeyBox />
     <div className="grp">
       <div className="grp-t"><span>1</span> Script</div>
       <div className="muted small">{scriptWire ? <>From its <b>Script</b> input: {nodeTitle(scriptWire)}.</> : <>Wire a Variable holding the script (a Script Writer's, or a <b>Fish Scripting Agent</b>'s tagged script) to <b>Script</b>, or type it here.</>}</div>
       <div className="field"><label><span>Script</span>{words ? <em className="count">{words} words · {bytes} bytes{model === 's3-pro' ? ` ≈ $${(bytes / 1e6 * 15).toFixed(4)}` : ' · free'}</em> : null}</label>
-        <textarea rows={8} value={script} readOnly={!!scriptWire} placeholder={scriptWire ? 'Waiting for the script…' : 'Type or paste the narration to speak…'} onChange={(e) => update({ script: e.target.value })} /></div>
+        <textarea rows={8} value={script} readOnly={!!scriptWire} placeholder={scriptWire ? 'Waiting for the script…' : 'Type or paste the narration to speak…'} onChange={(e) => update({ script: e.target.value })} />
+        {delays && (delays.bad ? <span className="whx-bad">“{delays.bad}” is not a delay tag: write <code>&lt;delay 5s&gt;</code> or <code>&lt;delay 1m&gt;</code> (less than an hour).</span> : delays.count > 0 && <span className="fhelp">{delays.count} delay tag{delays.count === 1 ? '' : 's'} · {delays.seconds}s of silence, on top of the speech.</span>)}</div>
     </div>
     <div className="grp">
       <div className="grp-t"><span>2</span> Voice &amp; output</div>
@@ -185,7 +191,7 @@ export function FishCloneSection({ project, node, update, runs, startRun, openRu
         <input value={d.mediaName || ''} maxLength={120} placeholder="e.g. Lesson 1 narration (empty = automatic name)" onChange={(e) => update({ mediaName: e.target.value })} title="Saved in Files → Media with this name. If it already exists, a number is added instead of overwriting it." /></div>
       <label className="check" title="Fish Audio measures when each word is spoken in the audio it generates. Same voice and price; the SRT is saved in Files → Transcripts and delivered through the transcript dot."><input type="checkbox" checked={d.srt === true} onChange={(e) => update({ srt: e.target.checked })} /> Also output a word-level SRT</label>
       {d.srt === true && <span className="fhelp">One cue per word, timed on the generated audio. Wire the <b>transcript</b> dot (under the audio dot) to a <b>Transcript</b> node to receive it; with none wired, a new Transcript node is made. The words are Fish's own reading of the script: tags and punctuation are removed.</span>}
-      <button className="accent2 wide" disabled={!script.trim() || !voice || live} onClick={go}>{live ? 'Speaking…' : <><Icon name="volume" /> Generate speech</>}</button>
+      <button className="accent2 wide" disabled={!said || !voice || live || !!delays?.bad} onClick={go}>{live ? 'Speaking…' : <><Icon name="volume" /> Generate speech</>}</button>
     </div>
     <Outputs project={project} node={node} what="The audio (the audio dot)" />
     <Triggers project={project} node={node} />

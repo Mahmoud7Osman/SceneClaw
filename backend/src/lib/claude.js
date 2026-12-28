@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { turnLimit } from './agentlimits.js';
 
 // Runs `claude -p` in stream-json mode and turns its output into simple events:
-//   {type:'text', text} | {type:'tool', id, name, summary, input} | {type:'tool_result', id, ok, preview}
+//   {type:'text', text} | {type:'tool', id, msg (the reply it was asked for in), name, summary, input} | {type:'tool_result', id, ok, preview}
 //   {type:'usage', costUsd, durationMs, turns, tokens:{input, cacheWrite, cacheRead, output}}
 // Resolves with the final result text.
 // Token hygiene: `--tools` removes every tool definition that is not needed (they cost ~17K tokens per call; --allowedTools only
@@ -13,11 +13,13 @@ import { turnLimit } from './agentlimits.js';
 // In the Docker image the app's user may use sudo (Dockerfile): an agent that has a shell is told how
 const rootNote = (tools) => (process.env.SCENECLAW_NODE_PASSWORD && tools.includes('Bash')
   ? '## This machine\nA SceneClaw container. You are the user `node`, who may use sudo: the password is in $SCENECLAW_NODE_PASSWORD, so `echo "$SCENECLAW_NODE_PASSWORD" | sudo -S <command>`. Install system packages this way (`apt-get update` first), and only when the task needs them.' : '');
-// Browser sign-ins kept inside the data home (Docker, lib/vdesktop/profile.js) are not for agents to read
-const keptOut = () => { const d = process.env.SCENECLAW_VDESKTOP_DATA; return d ? ['Read', 'Edit'].map((t) => `${t}(//${d.replace(/^\/+/, '')}/**)`).join(',') : ''; };
+// Browser sign-ins, your desktop's files and saved machines kept inside the data home (Docker, lib/vdesktop/dirs.js) are not for agents to read.
+// The folder a recording runs in (desk/<id>/home) is the recorder's own: only the browser sign-ins beside it are refused.
+const PRIVATE = ['browser-profiles', 'desktop-home', 'machines', 'desk/*/browser'];
+const keptOut = () => { const d = process.env.SCENECLAW_VDESKTOP_DATA; return d ? PRIVATE.flatMap((p) => ['Read', 'Edit'].map((t) => `${t}(//${d.replace(/^\/+/, '')}/${p}/**)`)).join(',') : ''; };
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const pickEffort = (v) => (EFFORTS.includes(v) ? v : undefined);
-export function runClaude({ cwd, prompt, system, model, effort, allowedTools = [], mcpServers, resume, maxTurns, permissionMode, onEvent, onSession, signal, addDirs = [config.home] }) {
+export function runClaude({ cwd, prompt, system, model, effort, allowedTools = [], mcpServers, resume, maxTurns, permissionMode, onEvent, onSession, signal, addDirs = [config.home], env }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('cancelled')); // a listener added to an already-aborted signal never fires: do not start at all
     const args = ['-p', '--output-format', 'stream-json', '--verbose'];
@@ -36,7 +38,7 @@ export function runClaude({ cwd, prompt, system, model, effort, allowedTools = [
     if (permissionMode) args.push('--permission-mode', permissionMode);
     for (const dir of addDirs) args.push('--add-dir', dir);
     if (process.env.SCENECLAW_LOG_PROMPTS !== '0') logPrompt({ cwd, prompt, system, model: effort ? `${model || 'default'}/${effort}` : model, allowedTools, mcpServers, resume, maxTurns: turns });
-    const child = spawn(config.claudeBin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(config.claudeBin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], ...(env && { env: { ...process.env, ...env } }) });
     let buf = '', err = '', final = '', isError = false, sessionId = null;
     const handle = (line) => {
       let m; try { m = JSON.parse(line); } catch { return; }
@@ -44,7 +46,7 @@ export function runClaude({ cwd, prompt, system, model, effort, allowedTools = [
       if (m.type === 'assistant') {
         for (const b of m.message?.content || []) {
           if (b.type === 'text' && b.text?.trim()) onEvent({ type: 'text', text: b.text });
-          if (b.type === 'tool_use') onEvent({ type: 'tool', id: b.id, name: b.name, input: b.input, summary: summarize(b.input, cwd) });
+          if (b.type === 'tool_use') onEvent({ type: 'tool', id: b.id, msg: m.message.id, name: b.name, input: b.input, summary: summarize(b.input, cwd) });
         }
       } else if (m.type === 'user') {
         for (const b of m.message?.content || []) {

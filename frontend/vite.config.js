@@ -34,6 +34,7 @@ export default defineConfig({
       { find: /^@remotion\/transitions\/(fade|slide|wipe|flip|clock-wipe|none)$/, replacement: core('@remotion/transitions/dist/esm/$1.mjs') },
     ],
   },
+  build: { cssMinify: false }, // the CSS minifier moves font rules around: some texts (the date on Home, node times, key hints) got another font than in development mode
   server: { host, port, strictPort: true, allowedHosts: true, fs: { allow: [path.resolve(here, '..')] }, proxy },
   preview: { host, port, strictPort: true, allowedHosts: true, proxy }, // `vite preview` serves the production build (used by the Docker image)
 });

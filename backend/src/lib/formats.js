@@ -35,13 +35,26 @@ export const INPUT_FORMATS = {
 const MODEL = (tool) => ({ key: 'model', label: 'Model', kind: 'enum', source: `models:${tool}`, field: 'model', hint: 'Claude model that does the work' });
 const EFFORT = { key: 'effort', label: 'Effort', kind: 'enum', source: 'efforts', field: 'effort', hint: 'Reasoning effort' };
 export const TOOL_OPTIONS = {
+  slidegen: [{ key: 'task', label: 'Task', kind: 'text', field: 'task', hint: 'What the slide deck is about (text). The Prompt nodes attached below the node are its general instructions' }, MODEL('slidegen'), EFFORT],
   agentnode: [{ key: 'task', label: 'Task', kind: 'text', field: 'task', hint: 'The job the Agent does (text). The Prompt nodes attached below it are its instructions, not the task' }, MODEL('agentnode'), EFFORT],
   vdesktop: [
+    { key: 'plan', label: 'Action plan', kind: 'text', field: 'plan', hint: 'Record first, narrate afterwards: the plan an Action Planner Agent wrote. Used when no narration Transcript is wired' },
+    { key: 'cues', label: 'Screen plan', kind: 'text', field: 'cues', hint: 'What is on screen during each phrase, and what the narration names but does not read out: the links to open and the code to type. Wire the Variable the Screencast Scripting Agent outputs on “links & code”, or your own text' },
+    { key: 'ps1', label: 'Terminal prompt', kind: 'text', field: 'ps1', hint: 'The prompt of the terminals in the recording. Written like name@name:PWD$ (e.g. aisecurityacademy@csacp:PWD$) it is coloured and PWD is the current folder; anything else is shown as written, without colours. Empty = the shell\'s usual prompt' },
     { key: 'mediaName', label: 'Media name', kind: 'text', field: 'mediaName', hint: 'Name of the recorded video in Files → Media (empty = the title the agent gives it)' },
+    { key: 'machine', label: 'Machine', kind: 'enum', source: 'machines', field: 'machine', hint: 'The saved desktop the recording starts from: the name of a Machine, or “clean” for an empty one' },
+    { key: 'keepWaiting', label: 'Keep waiting for me', kind: 'boolean', field: 'keepWaiting', hint: 'true: when its work is done the agent waits for what you write in the chat, until you press Finish. false (default): it finishes by itself. With no action plan and no narration wired, you drive the agent from the chat: then it always waits, whatever is sent here' },
+    { key: 'stayAware', label: 'Stay aware', kind: 'boolean', field: 'stayAware', hint: 'Keep the agent aware during inactivity (costs more tokens). true: while it waits for you it is sent a screenshot when the screen changes. false (default): it is sent nothing until you write' },
     MODEL('vdesktop'), EFFORT,
+  ],
+  planner: [
+    { key: 'draft', label: 'Draft', kind: 'text', field: 'draft', hint: 'What the screencast has to cover: a draft script. Optional: with nothing wired, the planner works from its Prompt node alone' },
+    { key: 'enableSlides', label: 'Enable Slides', kind: 'boolean', field: 'enableSlides', hint: 'true: the lesson is also explained on slides, and a slide brief is output. false (default): everything happens on the desktop, and the planner is told nothing about slides' },
+    MODEL('planner'), EFFORT,
   ],
   screencast: [
     { key: 'script', label: 'Script', kind: 'text', field: 'script', hint: 'A draft script to fact-check and turn into a screencast voiceover (optional: instructions on a Prompt node are enough)' },
+    { key: 'done', label: 'Recorded actions', kind: 'text', field: 'done', hint: 'Record first: the log the Virtual Desktop Agent outputs on “actions” after recording from an action plan. The script is then written from what really happened, its sources and the Prompt; Script is not used' },
     MODEL('screencast'), EFFORT,
   ],
   actionsync: [
@@ -71,6 +84,10 @@ export const TOOL_OPTIONS = {
     { key: 'topP', label: 'Top P', kind: 'number', min: 0, max: 1, field: 'topP', hint: 'Diversity of the speech (nucleus sampling), 0 to 1 (decimals allowed). Empty = Fish Audio\'s default (0.7). Change this or Temperature, rarely both' },
     { key: 'srt', label: 'Word-level SRT', kind: 'boolean', field: 'srt', hint: 'true: also make a word-level SRT (one cue per word, timings measured by Fish Audio on the generated audio) and deliver it through its transcript port to a Transcript node' },
   ],
+  get voiceboxpatch() { return this.voicebox.map((o) => (o.key === 'script' ? { ...o, hint: `${o.hint}. <delay 5s> or <delay 1m> puts that much silence there` } : o)); },
+  get fishpatch() { // the clone's options; only the script differs
+    return this.fishclone.map((o) => (o.key === 'script' ? { ...o, hint: 'The text to speak. <delay 5s> or <delay 1m> puts that much silence there (made here, never sent to Fish Audio); [break] and [long-break] are Fish Audio\'s own pauses' } : o));
+  },
   fishscript: [
     { key: 'script', label: 'Script', kind: 'text', field: 'script', hint: 'The finished script to add tags to: wire a Variable holding it here' },
     { key: 'instructions', label: 'Instructions', kind: 'text', field: 'instructions', hint: 'Extra instructions: how many pauses, how long, which tone' },

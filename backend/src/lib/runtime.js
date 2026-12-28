@@ -24,6 +24,7 @@ const TOOL_TEXT = { transcribe: 'Transcript with Cohere Transcribe 2', 'transcri
 function what(m, project) {
   switch (m.kind) {
     case 'speech': return 'VoiceBox Speech Generation';
+    case 'voiceboxpatch': return 'VoiceBox Speech Generation (with delays)';
     case 'narration': return 'Script Writer';
     case 'strtransform': return 'String Transformer';
     case 'fishhealth': return 'Fish Audio Health Check';
@@ -31,8 +32,11 @@ function what(m, project) {
     case 'repeat': return `Repeating${m.progressLabel ? ` (${m.progressLabel})` : ''}`;
     case 'iterate': return `Iterating${m.progressLabel ? ` (item ${m.progressLabel})` : ''}`;
     case 'fishclone': return 'Fish Audio speech generation';
+    case 'fishpatch': return 'Fish Audio speech generation (with delays)';
     case 'vdesktop': return 'Virtual Desktop Agent (recording)';
     case 'screencast': return 'Screencast Scripting Agent (checking facts and writing)';
+    case 'planner': return 'Action Planner Agent (researching and planning)';
+    case 'slidegen': return 'Slide Generation Agent (making the deck)';
     case 'wpm': return 'WPM Calculator';
     case 'actionsync': return 'Action Sync (lining up actions and speech)';
     case 'fishprofile': return 'Fish Audio voice cloning';

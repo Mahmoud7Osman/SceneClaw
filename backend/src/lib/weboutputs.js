@@ -4,18 +4,22 @@
 //   Prompt, Context (give)      their text
 //   Transcript (give)           its text (the .srt / .txt) + the file to download
 //   Media, Assets, Examples, Skill, Background Track (give)   their file(s): played / shown when the browser can, otherwise a download
+//   Preview Screen (view)       what that screen shows: a picture, video, audio, slide deck, an agent's live screen, or (nothing wired into it) the project's live preview
+//   Virtual Desktop Agent (live)   its screen while it records: pictures only (api/output/<id>/live), nothing on the page reaches it
 // Nothing here changes the project: the page only reads. Files are served by api/output/<id>/file/<n>, which opens the file the output points to RIGHT NOW
 // (never a path the page sends), so the page can only reach what a wired node really holds.
 import fs from 'node:fs';
 import path from 'node:path';
 import { projectDir } from './storage.js';
 import { config } from '../config.js';
-import { refPath, nodeTitle } from './graph.js';
+import { refPath, nodeTitle, isVideo, webIO } from './graph.js';
+import { liveDesktop } from './vdesktop/viewer.js';
 import { mimeOf } from './outinputs.js';
 import { parseList, parseMap } from './stringmap.js';
 
 export const SHOW = 'show:';
-export const FEEDERS = ['variable', 'prompt', 'context', 'transcript', 'media', 'assets', 'examples', 'skill', 'music']; // node types that can feed an output (the editor mirrors this list)
+const FEED_PORTS = { previewscreen: ['view'], vdesktop: ['live'] }; // the port that feeds an output; the others: value / give
+export const FEEDERS = ['variable', 'prompt', 'context', 'transcript', 'media', 'assets', 'examples', 'skill', 'music', 'previewscreen', 'vdesktop']; // node types that can feed an output (the editor mirrors this list)
 const MAX_TEXT = 1024 * 1024; // what the page shows of a text; the file stays whole for the download
 const VIEW = { image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif'], video: ['mp4', 'mov', 'webm', 'mkv', 'm4v', 'avi'], audio: ['mp3', 'wav', 'm4a', 'ogg', 'oga', 'opus', 'flac', 'aac'], text: ['srt', 'vtt', 'txt', 'md', 'json', 'csv'] };
 const viewOf = (name) => { const x = path.extname(String(name)).slice(1).toLowerCase(); return Object.keys(VIEW).find((k) => VIEW[k].includes(x)) || 'none'; };
@@ -39,25 +43,38 @@ function statRefs(projectId, refs) {
   const roots = [dir, config.globalDir].map((r) => { try { return fs.realpathSync(r) + path.sep; } catch { return null; } }).filter(Boolean);
   return refs.map((ref) => { let file = null; try { file = refPath(dir, ref); } catch { /* skip */ } if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
     try { if (!roots.some((r) => (fs.realpathSync(file) + path.sep).startsWith(r) || fs.realpathSync(file).startsWith(r))) return null; } catch { return null; } // a link inside the project that points outside it is not followed
-    const st = fs.statSync(file); return { ref, file, name: path.basename(file), size: st.size, mime: mimeOf(file), view: viewOf(file) }; }).filter(Boolean);
+    const st = fs.statSync(file); return { ref, file, name: path.basename(file), size: st.size, at: Math.round(st.mtimeMs), mime: mimeOf(file), view: viewOf(file) }; }).filter(Boolean);
 }
 const readText = (file) => { const buf = fs.readFileSync(file); return { text: buf.subarray(0, MAX_TEXT).toString('utf8'), cut: buf.length > MAX_TEXT }; };
 
-// -> [{ id, name, description, kind, supplier?, note?, ...value }]   kind: none (nothing wired) | empty | text | number | boolean | list | map | files
+// What a Preview Screen shows (as _src in frontend/src/App.jsx): { live: <recorder node id> } | { player: true } | { ref, in, out, alpha } | { note }
+const isDeck = (f) => /\.deck\.html$/i.test(String(f || ''));
+const showable = (f) => isDeck(f) || ['image', 'video', 'audio'].includes(viewOf(f));
+function screenOf(project, screen) {
+  const e = project.edges.find((x) => x.target === screen.id && x.targetHandle === 'input'); const src = e && project.nodes.find((n) => n.id === e.source); const d = src?.data || {};
+  if (!src) return { player: true };
+  if (e.sourceHandle === 'live') return { live: src.id };
+  if (e.sourceHandle === 'give' && src.type === 'media') return showable(d.file) ? { ref: withDir(d.file, 'videos'), in: d.in, out: d.out, alpha: d.alpha } : { note: 'The Media node has nothing to show yet.' };
+  if (e.sourceHandle === 'give') { const f = (d.files || []).find(isDeck) || (d.files || []).find(showable); return f ? { ref: withDir(f, 'assets') } : { note: 'The Assets node has nothing to show yet.' }; }
+  if (isVideo(src) && !e.sourceHandle) return showable(d.videoFile) ? { ref: withDir(d.videoFile, 'videos'), in: d.in, out: d.out, alpha: d.videoAlpha } : { note: 'The video node has no media yet.' };
+  const s = screen.data?.shown; return s && showable(s.ref) ? { ref: s.ref, in: s.in, out: s.out, alpha: s.alpha } : { note: 'Nothing has been made yet.' }; // a tool's output port: what it delivered last
+}
+
+// -> [{ id, name, description, kind, supplier?, note?, ...value }]   kind: none (nothing wired) | empty | text | number | boolean | list | map | files | live (on: recording now) | player
 // values: false skips reading the content (the panel only needs to know WHAT each output shows). Files carry `file` (absolute): strip it before sending (publicOf).
 export function resolveOutputs(project, node, { values = true } = {}) {
-  const list = Array.isArray(node.data?.outputs) ? node.data.outputs : [];
+  const list = webIO(node.data).outputs;
   return list.filter((o) => o && o.id).map((o) => {
     const base = { id: o.id, name: String(o.name || '').trim() || 'Output', description: String(o.description || '').trim() };
-    const e = project.edges.find((x) => x.target === node.id && x.targetHandle === `${SHOW}${o.id}` && (x.sourceHandle === 'give' || x.sourceHandle === 'value'));
-    const src = e && project.nodes.find((n) => n.id === e.source);
-    if (!src) return { ...base, kind: 'none', note: 'Not connected: wire a Variable, or a Prompt / Context / Transcript / Media / Assets node, to this output.' };
+    const e = project.edges.find((x) => x.target === node.id && x.targetHandle === `${SHOW}${o.id}`);
+    const from = e && project.nodes.find((n) => n.id === e.source); const src = from && (FEED_PORTS[from.type] || ['give', 'value']).includes(e.sourceHandle) ? from : null;
+    if (!src) return { ...base, kind: 'none', note: 'Not connected: wire a Variable, a Prompt / Context / Transcript / Media / Assets node, or a Preview Screen to this output.' };
     if (!FEEDERS.includes(src.type)) return { ...base, kind: 'none', note: `A ${nodeTitle(src)} node cannot be shown here.` };
     const supplier = src.type === 'variable' ? String(src.data?.title || 'Variable') : nodeTitle(src);
     const empty = (note) => ({ ...base, kind: 'empty', supplier, note });
     const files = (refs, text) => {
       const found = statRefs(project.id, refs); if (!found.length) return empty(refs.length ? 'The file does not exist (any more).' : 'Nothing in it yet.');
-      const out = { ...base, kind: 'files', supplier, files: found.map((f) => ({ ref: f.ref, file: f.file, name: f.name, size: f.size, mime: f.mime, view: f.view })) };
+      const out = { ...base, kind: 'files', supplier, files: found.map((f) => ({ ref: f.ref, file: f.file, name: f.name, size: f.size, at: f.at, mime: f.mime, view: f.view })) };
       if (text && values && found[0].size) { const t = readText(found[0].file); out.kind = 'text'; out.text = t.text; out.cut = t.cut; }
       else if (text) out.kind = 'text';
       return out;
@@ -71,11 +88,17 @@ export function resolveOutputs(project, node, { values = true } = {}) {
       if (type === 'map') { const entries = values ? parseMap(String(raw ?? '')) : []; return values && !entries.length ? empty('The map is empty.') : { ...base, kind: 'map', supplier, entries }; }
       const s = String(raw ?? ''); return s.trim() === '' ? empty('The Variable is empty.') : { ...base, kind: 'text', supplier, text: s.length > MAX_TEXT ? s.slice(0, MAX_TEXT) : s, cut: s.length > MAX_TEXT };
     }
+    const live = (id) => ({ ...base, kind: 'live', supplier, from: id, on: !!liveDesktop(project.id, id)?.alive });
+    if (src.type === 'vdesktop') return live(src.id);
+    if (src.type === 'previewscreen') {
+      const s = screenOf(project, src); if (s.live) return live(s.live); if (s.player) return { ...base, kind: 'player', supplier }; if (!s.ref) return empty(s.note);
+      const out = files([s.ref]); if (out.files) { const n = (v) => (Number.isFinite(v) ? v : undefined); Object.assign(out.files[0], { in: n(s.in), out: n(s.out), alpha: s.alpha === true || undefined }); } return out;
+    }
     if (src.type === 'prompt' || src.type === 'context') { const s = String(src.data?.text ?? ''); return s.trim() === '' ? empty('It is empty.') : { ...base, kind: 'text', supplier, text: s.length > MAX_TEXT ? s.slice(0, MAX_TEXT) : s, cut: s.length > MAX_TEXT }; }
     if (src.type === 'transcript') return files(refsOf(src), true);
     return files(refsOf(src));
   });
 }
 // what the page may see: no absolute paths, a file is addressed by its number
-export const publicOf = (o) => (o.files ? { ...o, files: o.files.map(({ file, ref, ...f }, i) => ({ ...f, n: i })) } : o);
+export const publicOf = ({ from, ...o }) => (o.files ? { ...o, files: o.files.map(({ file, ref, ...f }, i) => ({ ...f, n: i })) } : o);
 export const outputById = (project, node, id) => resolveOutputs(project, node).find((o) => o.id === id);

@@ -1,0 +1,104 @@
+{
+  "name": "sceneclaw-desktop",
+  "productName": "SceneClaw Studio",
+  "version": "0.1.0",
+  "description": "Runs SceneClaw Studio in Docker and opens it in its own window",
+  "author": "Mahmoud Osman",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "scripts": {
+    "prepare-files": "node scripts/prepare.js",
+    "start": "npm run prepare-files && electron .",
+    "test": "node --test",
+    "dist:linux": "npm run prepare-files && electron-builder --linux",
+    "dist:win": "npm run prepare-files && electron-builder --win",
+    "dist:mac": "npm run prepare-files && electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "homepage": "https://github.com/Mahmoud7Osman/SceneClawStudio",
+  "build": {
+    "appId": "com.sceneclaw.studio",
+    "productName": "SceneClaw Studio",
+    "artifactName": "SceneClaw-${version}-${os}-${arch}.${ext}",
+    "asar": true,
+    "npmRebuild": false,
+    "publish": null,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**",
+      "ui/**",
+      "build/icon.png",
+      "build/icons/512x512.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "config",
+        "to": "config"
+      }
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "executableName": "sceneclaw",
+      "icon": "icons",
+      "category": "AudioVideo",
+      "synopsis": "Make videos with AI agents on a canvas of nodes",
+      "maintainer": "Mahmoud Osman <Mahmoud7Osman@users.noreply.github.com>"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "SceneClaw"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.video",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "The Recorder node records your voice.",
+        "NSCameraUsageDescription": "The Recorder node records your camera."
+      }
+    }
+  },
+  "desktopName": "sceneclaw.desktop"
+}

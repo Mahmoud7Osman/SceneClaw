@@ -1,0 +1,107 @@
+/* ===== "+ Nodes" drawer: frosted glass over the canvas. Neutral at rest; the only strong colour is the one of the node you are on.
+   Effects: (1) one highlight glides from card to card and takes the node's colour, (2) card edges light up around the pointer, also on the
+   neighbours, (3) the detail strip at the bottom wires the node in and sends a pulse of light through it. The JSX sets: --nc (colour of the
+   active node), --sc (colour of the open section), --c (a card's own colour), --mx / --my (pointer, relative to each card), --i / --dir (entrance). ===== */
+@property --nc { syntax:'<color>'; inherits:true; initial-value:#8b6cff; }
+.nl { --ease:cubic-bezier(.16,1,.3,1); --glide:cubic-bezier(.3,1.25,.4,1); --hair:#ffffff17; --soft:#a3a3ad;
+  position:fixed; z-index:70; left:12px; top:12px; bottom:12px; width:min(880px, calc(100vw - 24px)); display:flex; flex-direction:column; overflow:hidden;
+  border-radius:24px; border:1px solid #ffffff21; color:#f0f0f3;
+  background:linear-gradient(155deg,#ffffff12,#ffffff03 38%,#ffffff08), #111114b8; -webkit-backdrop-filter:blur(30px) saturate(1.7) brightness(1.15); backdrop-filter:blur(30px) saturate(1.7) brightness(1.15);
+  box-shadow:0 30px 90px #000000b3, inset 0 1px 0 #ffffff2e; transition:opacity .12s; animation:nl-in .42s var(--ease) backwards; }
+@keyframes nl-in { from { opacity:0; transform:translate3d(-22px,0,0) scale(.985); } }
+.nl.dragging { opacity:0; pointer-events:none; }
+
+/* The accent colour fades only where it shows: on the whole drawer the fade would restyle every element in every frame. */
+.nl-search, .nl-spot { transition:--nc .45s ease; }
+
+/* search */
+.nl-search { position:relative; flex:none; display:flex; align-items:center; gap:12px; padding:16px 16px 16px 22px; color:var(--soft); }
+.nl-search::after { content:''; position:absolute; left:0; right:0; bottom:0; height:1px; background:linear-gradient(90deg, var(--hair), color-mix(in srgb, var(--nc) 60%, transparent) 30%, var(--hair) 70%); }
+.nl-search > svg { flex:none; }
+.nl-search input { flex:1; min-width:0; padding:4px 0; border:0; border-radius:0; outline:0; background:none; color:#fff; font-size:18px; font-weight:500; letter-spacing:-.01em; caret-color:var(--nc); } .nl-search input:focus { box-shadow:none; }
+.nl-search input::placeholder { color:#8d8d98; }
+.nl .nl-ic { flex:none; display:grid; place-items:center; width:32px; height:32px; padding:0; border-radius:10px; border:1px solid var(--hair); background:#ffffff0a; color:#c9c9d1; }
+.nl .nl-ic:hover:not(:disabled) { background:#ffffff1c; border-color:#ffffff33; color:#fff; } .nl .nl-ic.danger:hover:not(:disabled) { color:#f87171; }
+
+.nl-main { flex:1; min-height:0; display:flex; }
+
+/* sections: one pill slides between them */
+.nl-rail { position:relative; flex:none; width:202px; padding:14px 12px; display:flex; flex-direction:column; gap:3px; overflow:auto; border-right:1px solid var(--hair); }
+.nl-pill { position:absolute; left:0; top:0; width:var(--w); height:var(--h); transform:translate3d(var(--x),var(--y),0); border-radius:13px; pointer-events:none; background:linear-gradient(100deg,#ffffff1f,#ffffff0d); border:1px solid #ffffff21; box-shadow:inset 0 1px 0 #ffffff26, 0 8px 22px #0005; transition:transform .5s var(--glide), height .3s, width .3s, opacity .2s; }
+.nl-pill::before { content:''; position:absolute; left:-1px; top:24%; bottom:24%; width:3px; border-radius:3px; background:var(--sc); transition:background .35s; }
+.nl .nl-rail button { position:relative; z-index:1; display:flex; align-items:center; gap:11px; width:100%; padding:11px 12px; border:0; border-radius:13px; background:none; color:var(--soft); font-size:14px; font-weight:600; text-align:left; white-space:nowrap; }
+.nl .nl-rail button svg { flex:none; margin:0; transition:color .25s, transform .4s var(--glide); }
+.nl .nl-rail button:hover { color:#fff; } .nl .nl-rail button:hover svg { color:var(--c); transform:scale(1.12); }
+.nl .nl-rail button.on { color:#fff; } .nl .nl-rail button.on svg { color:var(--c); }
+.nl .nl-rail button.none { opacity:.38; }
+.nl-rlabel { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.nl-rail em { font-style:normal; font-size:11.5px; font-weight:600; font-variant-numeric:tabular-nums; color:#8d8d98; } .nl-rail button.on em { color:#dcdce2; }
+
+/* the list */
+.nl-body { flex:1; min-width:0; overflow:hidden auto; padding:20px 20px 26px; scrollbar-width:thin; scrollbar-color:#ffffff2b transparent; }
+.nl-stage { position:relative; min-height:100%; }
+.nl-head { margin:0 2px 16px; animation:nl-fade .4s ease backwards; } .nl-head h3 { margin:0; font-size:21px; font-weight:700; letter-spacing:-.025em; } .nl-head p { margin:4px 0 0; font-size:13px; line-height:1.45; color:var(--soft); }
+.nl-group { margin:20px 2px 10px; font-size:13px; font-weight:650; color:#d6d6dc; } .nl-head + .nl-group { margin-top:0; }
+.nl-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+@keyframes nl-fade { from { opacity:0; } }
+
+/* (1) the highlight that glides behind the active card */
+.nl-glide { position:absolute; left:0; top:0; width:var(--w); height:var(--h); transform:translate3d(var(--x),var(--y),0); border-radius:17px; pointer-events:none;
+  background:linear-gradient(135deg, color-mix(in srgb, var(--nc) 30%, transparent), color-mix(in srgb, var(--nc) 9%, transparent) 70%); box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--nc) 55%, transparent), inset 0 1px 0 1px #ffffff1f, 0 14px 36px #0006;
+  transition:--nc .45s ease, transform .42s var(--glide), width .3s var(--ease), height .3s var(--ease), opacity .2s; }
+
+/* cards (a tile's lightness is capped when it fills with its colour, so the white icon stays readable on pale colours) */
+.nl-cell { position:relative; min-width:0; display:flex; }
+.nl .nl-card { position:relative; z-index:1; display:flex; align-items:center; gap:14px; width:100%; min-width:0; min-height:84px; padding:13px 14px; text-align:left; border:1px solid var(--hair); border-radius:17px; background:#ffffff09; color:inherit; outline:none; transition:background .25s, border-color .25s; animation:nl-rise .5s var(--ease) backwards; animation-delay:calc(min(var(--i), 13) * 24ms); }
+@keyframes nl-rise { from { opacity:0; transform:translate3d(0,calc(var(--dir,1) * 20px),0) scale(.97); filter:blur(7px); } }
+.nl .nl-card:hover:not(:disabled) { border-color:var(--hair); }
+.nl .nl-card.active, .nl .nl-card.active:hover:not(:disabled) { background:transparent; border-color:transparent; }
+.nl .nl-card[draggable=true] { cursor:grab; } .nl .nl-card[draggable=true]:active { cursor:grabbing; transform:scale(.985); }
+/* (2) the light around the pointer: ::before = the edge (a 1px ring cut out by the mask), ::after = a faint sheen on the surface */
+.nl-card::before, .nl-card::after { content:''; position:absolute; inset:-1px; border-radius:inherit; pointer-events:none; opacity:0; transition:opacity .35s; }
+.nl-card::before { padding:1px; background:radial-gradient(190px circle at var(--mx,-400px) var(--my,-400px), color-mix(in srgb, var(--c) 55%, #fff), transparent 75%); -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.nl-card::after { background:radial-gradient(230px circle at var(--mx,-400px) var(--my,-400px), #ffffff12, transparent 70%); }
+.nl-body[data-lit] .nl-card::before, .nl-body[data-lit] .nl-card::after { opacity:1; }
+
+.nl-tile { flex:none; display:grid; place-items:center; width:46px; height:46px; border-radius:14px; font-size:19px; color:var(--c); border:1px solid #ffffff1a; background:linear-gradient(145deg,#ffffff17,#ffffff05); box-shadow:inset 0 1px 0 #ffffff1f; transition:transform .45s var(--glide), background .3s, color .3s, border-color .3s; }
+.nl-tile svg { margin:0; stroke-width:1.7; }
+.nl-card.active .nl-tile { transform:scale(1.07); color:#fff; border-color:#ffffff40; background:linear-gradient(145deg, oklch(from var(--c) min(l, .64) c h), oklch(from var(--c) min(l, .5) c h)); }
+.nl-txt { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.nl-txt b { font-size:14.5px; font-weight:650; letter-spacing:-.01em; line-height:1.25; }
+.nl-txt small { font-size:12.5px; line-height:1.4; color:var(--soft); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; transition:color .25s; } .nl-card.active small { color:#d3d3da; }
+.nl-txt i { font-style:normal; font-size:11.5px; font-weight:600; color:#8d8d98; }
+.nl mark { background:none; color:inherit; text-decoration:underline; text-decoration-color:var(--c); text-decoration-thickness:2px; text-underline-offset:3px; }
+
+/* a saved node's own buttons appear with the card */
+.nl-acts { position:absolute; z-index:2; right:10px; top:50%; display:flex; gap:4px; opacity:0; transform:translate3d(6px,-50%,0); transition:opacity .2s, transform .3s var(--ease); }
+.nl-cell:hover .nl-acts, .nl-cell:focus-within .nl-acts { opacity:1; transform:translate3d(0,-50%,0); }
+.nl-cell:hover .nl-card.saved .nl-txt, .nl-cell:focus-within .nl-card.saved .nl-txt { -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 140px),transparent calc(100% - 104px)); mask-image:linear-gradient(90deg,#000 calc(100% - 140px),transparent calc(100% - 104px)); }
+.nl-acts .nl-ic { background:#1d1d22 !important; }
+@media (hover:none) { .nl-acts { opacity:1; transform:translate3d(0,-50%,0); } }
+.nl .nl-import { display:flex; align-items:center; justify-content:center; gap:9px; width:100%; margin-bottom:14px; padding:12px; border-radius:15px; border:1px dashed #ffffff33; background:#ffffff08; color:#dcdce2; font-size:13.5px; font-weight:600; } .nl .nl-import:hover { background:#ffffff14; border-color:#ffffff59; color:#fff; }
+.nl-empty { padding:56px 20px; text-align:center; font-size:14px; line-height:1.6; color:var(--soft); } .nl-empty b { display:block; margin-bottom:4px; font-size:16px; color:#f0f0f3; }
+
+/* (3) the detail strip: the whole description, with the node wired in */
+.nl-spot { flex:none; display:flex; align-items:center; gap:20px; height:112px; padding:0 22px 0 0; border-top:1px solid var(--hair); background:linear-gradient(90deg, color-mix(in srgb, var(--nc) 15%, transparent), transparent 46%), #0000002e; }
+.nl-wired { position:relative; flex:none; align-self:stretch; width:202px; display:grid; place-items:center; --c:var(--nc); }
+.nl-wired .nl-tile { position:relative; z-index:1; width:58px; height:58px; border-radius:18px; color:#fff; border-color:#ffffff40; background:linear-gradient(145deg, oklch(from var(--nc) min(l, .64) c h), oklch(from var(--nc) min(l, .5) c h)); box-shadow:inset 0 1px 0 #ffffff59, 0 10px 26px #0007; animation:nl-pop .5s var(--glide); }
+@keyframes nl-pop { from { transform:scale(.8) rotate(-8deg); } }
+.nl-wire { position:absolute; top:calc(50% - 1px); height:2px; width:calc(50% - 35px); overflow:hidden; background:color-mix(in srgb, var(--nc) 45%, #ffffff1f); }
+.nl-wire.in { left:0; -webkit-mask-image:linear-gradient(90deg,transparent,#000 60%); mask-image:linear-gradient(90deg,transparent,#000 60%); } .nl-wire.out { right:0; -webkit-mask-image:linear-gradient(270deg,transparent,#000 60%); mask-image:linear-gradient(270deg,transparent,#000 60%); }
+.nl-wire::after { content:''; position:absolute; inset:0; width:36px; background:linear-gradient(90deg,transparent,#fff); transform:translate3d(-40px,0,0); animation:nl-pulse 2.2s linear infinite; } .nl-wire.out::after { animation-delay:.95s; }
+@keyframes nl-pulse { 40%, 100% { transform:translate3d(110px,0,0); } }
+.nl-port { position:absolute; z-index:2; top:calc(50% - 5px); width:10px; height:10px; border-radius:50%; background:#17171b; border:2px solid color-mix(in srgb, var(--nc) 75%, #fff); } .nl-port.in { left:calc(50% - 39px); } .nl-port.out { right:calc(50% - 39px); }
+.nl-info { flex:1; min-width:0; animation:nl-swap .35s var(--ease); } @keyframes nl-swap { from { opacity:0; transform:translate3d(10px,0,0); } }
+.nl-info b { font-size:15.5px; font-weight:700; letter-spacing:-.015em; } .nl-info p { margin:3px 0 0; font-size:13px; line-height:1.45; color:#c4c4cc; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.nl-foot { flex:none; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:10px 22px 12px; border-top:1px solid var(--hair); font-size:12px; color:var(--soft); }
+.nl-foot > span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nl-keys { flex:none; display:flex; align-items:center; gap:14px; white-space:nowrap; } .nl-keys span { display:inline-flex; align-items:center; gap:5px; }
+.nl kbd { min-width:20px; padding:1px 6px; border-radius:6px; border:1px solid #ffffff26; background:#ffffff0f; color:#d6d6dc; font:600 11px/1.5 inherit; font-family:inherit; text-align:center; }
+
+/* only the keyboard draws a ring */
+.nl button:focus-visible { outline:2px solid color-mix(in srgb, var(--nc) 60%, #fff); outline-offset:-2px; transition:--nc .45s ease, background-color .15s, border-color .15s, color .15s, box-shadow .15s, opacity .15s; } .nl .nl-card:focus-visible { transition:--nc .45s ease, background .25s, border-color .25s; }
+
+@media (max-width:820px) { .nl-keys { display:none; } .nl-grid { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:620px) { .nl-rail { width:62px; padding:12px 8px; } .nl .nl-rail button { justify-content:center; padding:13px 0; } .nl-rlabel, .nl-rail em { display:none; } .nl-wired { width:112px; } .nl-spot { gap:10px; padding-right:14px; } }
+@media (max-height:620px) { .nl-spot { height:88px; } .nl-info p { -webkit-line-clamp:2; } }
+@media (prefers-reduced-motion:reduce) { .nl, .nl *, .nl *::before, .nl *::after { animation:none !important; transition:none !important; } .nl-wire::after { display:none; } }

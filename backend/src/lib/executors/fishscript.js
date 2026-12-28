@@ -15,6 +15,8 @@ const SCOPED = '(?:whisper|emphasis|soft|fast|slow|stress|forceful)';
 const TAG = new RegExp(`\\[[^\\]\\n]{1,80}\\]|</?${SCOPED}>`, 'gi');
 export const stripTags = (t) => String(t || '').replace(TAG, ' ');
 const wordsOf = (t) => stripTags(t).toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) || [];
+// <delay …> (Fish Patched Generation) is the writer's own pause: it must come back exactly, in the same order
+const delaysOf = (t) => (String(t || '').match(/<\s*delay\b[^<>]*>/gi) || []).join(' ');
 export const countTags = (t) => (String(t || '').match(TAG) || []).length;
 const unfence = (t) => String(t || '').trim().replace(/^```[a-z]*\n([\s\S]*?)\n```$/i, '$1').trim();
 // the first place where the tagged text no longer says what the original said (for the retry message)
@@ -43,7 +45,7 @@ export default async function fishScriptExecutor({ projectId, meta, params, emit
     emit({ type: 'prompt', text: prompt }); emit({ type: 'phase', phase: attempt ? 'thinking (second try)' : 'thinking' });
     const out = await runClaude({ cwd, prompt, system: tool.systemPrompt, model, effort: pickEffort(params.effort), allowedTools: tool.allowedTools || [], signal, maxTurns: tool.maxTurns || 2, onEvent: emit });
     text = unfence(out); if (!text) throw new Error('Claude returned an empty script.');
-    const diff = firstDiff(script, text); if (!diff) break;
+    const diff = firstDiff(script, text) || (delaysOf(script) !== delaysOf(text) ? { was: delaysOf(script) || 'no delay tag', now: delaysOf(text) || 'none' } : null); if (!diff) break;
     emit({ type: 'log', text: `The agent changed the words (around “${diff.was}” → “${diff.now}”).` });
     if (attempt) throw new Error(`The agent changed the words of the script (around “${diff.was}” → “${diff.now}”), which it must never do. Run it again, or add to the instructions that it may only insert tags.`);
     prompt = ask(`## Your previous answer changed the words\nAround “${diff.was}” you wrote “${diff.now}”. Do it again: copy the script word for word and ONLY insert tags between words.`);

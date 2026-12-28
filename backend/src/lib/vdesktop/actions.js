@@ -3,7 +3,7 @@
 // The times are positions in the recording; `say` holds the words of the script at which the action happens, looked up in the word-level
 // transcript of whatever speech is synced to it. It is plain text on purpose: it can be read and corrected by hand.
 
-const LEAD = 0.9; // the pointer sets off at most this long before an action
+const LEAD = 1.2; // the pointer sets off at most this long before an action
 
 // words for comparing a script with a transcript: no case, accents, punctuation or [delivery] <tags>; unspaced scripts go character by character
 export const keys = (s) => String(s || '').replace(/\[[^\]]*\]|<[^>]*>/g, ' ').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
@@ -16,25 +16,31 @@ export const spokenWords = (text) => String(text || '').replace(/\[[^\]]*\]|<[^>
 export const clock = (s) => { const c = Math.max(0, Math.round(s * 100)); const p = (n) => String(n).padStart(2, '0'); return `${p(Math.floor(c / 6000))}:${p(Math.floor(c / 100) % 60)}.${p(c % 100)}`; };
 const seconds = (t) => t.split(':').reduce((n, x) => n * 60 + Number(x), 0);
 
-export const actionLine = ({ at, end, text, say }) => {
-  const one = (x) => String(x || '').replace(/\s+/g, ' ').trim();
-  return `${clock(at)}-${clock(end)}  ${one(text)}${one(say) ? ` | say: "${one(say).replace(/"/g, "'")}"` : ''}`;
+export const actionLine = ({ at, end, text, say, until }) => {
+  const one = (x) => String(x || '').replace(/\s+/g, ' ').trim(); const quoted = (key, v) => (one(v) ? ` | ${key}: "${one(v).replace(/"/g, "'")}"` : '');
+  return `${clock(at)}-${clock(end)}  ${one(text)}${quoted('say', say)}${one(say) ? quoted('until', until) : ''}`;
 };
 
 const T = '(\\d+(?::\\d+)*(?:\\.\\d+)?)';
 const LINE = new RegExp(`^${T}(?:\\s*[-–—]\\s*${T})?\\s+(.*?)(?:\\s*\\|\\s*(?:say:)?\\s*["“](.*)["”])?$`);
-// -> [{id, start, at, end, text, say}] in time order (start = where its stretch of picture begins)
+const UNTIL = /\s*\|\s*until:\s*["“]([^|]*)["”]\s*$/; // the last words of a movement: it is slowed or hurried to fit them
+// keys, typing and placing a window need no pointer, and opening something starts with the pointer setting off: nothing leads up to these, so what is before them
+// belongs to the action before
+const NO_LEAD = /^(press|type|open|create|place)\s/i;
+// something appearing on a slide (`end` is when it has stopped moving): never cut, frozen or hurried
+const ON_SLIDES = /→ (the slides|slide \d+)|^open slides\b/;
+// -> [{id, start, at, end, text, say, until?, whole?}] in time order (start = where its stretch of picture begins)
 export function parseActions(raw) {
   const out = [];
   for (const [n, line] of String(raw || '').split('\n').entries()) {
     if (!line.trim()) continue;
-    const m = line.trim().match(LINE);
+    const until = line.trim().match(UNTIL)?.[1]?.trim(); const m = line.trim().replace(UNTIL, '').match(LINE);
     if (!m) throw new Error(`Line ${n + 1} of the action list is not an action (expected like: 00:06.90-00:07.40  click the button | say: "click the button"): ${line.trim().slice(0, 80)}`);
     const at = seconds(m[1]);
-    out.push({ at, end: m[2] ? Math.max(at, seconds(m[2])) : at + 0.3, text: m[3].trim(), say: (m[4] || '').trim() });
+    out.push({ at, end: m[2] ? Math.max(at, seconds(m[2])) : at + 0.3, text: m[3].trim(), say: (m[4] || '').trim(), ...(until ? { until } : {}), ...(ON_SLIDES.test(m[3]) ? { whole: true } : {}) });
   }
   out.sort((a, b) => a.at - b.at);
-  return out.map((a, i) => ({ id: i + 1, ...a, start: Math.min(a.at, Math.max(a.at - LEAD, i ? out[i - 1].end : 0)) }));
+  return out.map((a, i) => ({ id: i + 1, ...a, start: Math.min(a.at, Math.max(a.at - (a.whole || NO_LEAD.test(a.text) ? 0 : LEAD), i ? out[i - 1].end : 0)) }));
 }
 
 // where the phrase starts at or after `from` in the spoken words (-1: not said). A transcription differs here and there, so the first word
@@ -56,16 +62,19 @@ export function findPhrase(spoken, phrase, from = 0) {
   return -1;
 }
 
-// -> { cues: Map(action id -> second its words are said), missed: [actions whose words are not in the speech] }. words = [{word,start,end}] in order.
+// -> { cues: Map(action id -> second its words are said), ends: Map(action id -> second its `until` words are over), missed: [actions whose words
+// are not in the speech] }. words = [{word,start,end}] in order.
 export function cuesOf(actions, words) {
   const flat = words.flatMap((w, i) => keys(w.word).map((k) => ({ k, i }))); const spoken = flat.map((x) => x.k);
-  const cues = new Map(); const missed = []; let from = 0;
+  const cues = new Map(); const ends = new Map(); const missed = []; let from = 0;
   for (const a of actions) {
     const phrase = keys(a.say); if (!phrase.length) continue;
     const p = findPhrase(spoken, phrase, from);
     if (p < 0) { missed.push(a); continue; }
     from = p; // two actions may share a word, but a later action never comes before an earlier one
     cues.set(a.id, words[flat[p].i].start);
+    const last = keys(a.until); const q = last.length ? findPhrase(spoken, last, p) : -1;
+    if (q >= 0) ends.set(a.id, words[flat[Math.min(flat.length - 1, q + last.length - 1)].i].end);
   }
-  return { cues, missed };
+  return { cues, ends, missed };
 }

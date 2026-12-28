@@ -15,7 +15,9 @@ import { targetOf, specOf, checkValue, applyValue } from './fieldtargets.js';
 import { mutate, fire, note } from './engine.js';
 import { logEvent } from './log.js';
 import { handleMessage } from './mcpserver.js';
-import { mountWebapp } from './webapp.js';
+import { webIO } from './graph.js';
+import { mountWebapp, PREFIX as WEBAPP } from './webapp.js';
+import { signedIn, loginRoutes, sendLoginPage, refuseSignIn } from './auth.js';
 import { receiveUpload } from './mcpfiles.js';
 import { latestVideo } from './placeholders.js';
 
@@ -37,7 +39,7 @@ const setPath = (obj, p, v) => {
 // output.valueMode: 'upload' (default: base64 file) | 'pick' (choose an existing file, a Literal) — only for file sub-nodes
 // A Web Interface node is a webhook whose fields are its inputs: the JSON path of an input is its id (a file's type travels as "<id>__type").
 const listOf = (node) => (node.type === 'webapp'
-  ? (Array.isArray(node.data?.inputs) ? node.data.inputs : []).filter((i) => i?.id).map((i) => ({ ...i, path: i.id, valueMode: i.fileMode === 'pick' ? 'pick' : 'upload', typeMode: 'path', typePath: `${i.id}__type` }))
+  ? webIO(node.data).inputs.map((i) => ({ ...i, path: i.id, valueMode: i.fileMode === 'pick' ? 'pick' : 'upload', typeMode: 'path', typePath: `${i.id}__type` }))
   : node.data?.outputs || []);
 export function outputsOf(project, node) {
   return listOf(node).map((o) => {
@@ -94,14 +96,14 @@ function exampleOf(o, spec) {
 const logs = new Map();
 const addLog = (key, e) => { const l = logs.get(key) || []; l.unshift({ ts: Date.now(), ...e }); logs.set(key, l.slice(0, 30)); };
 export const logOf = (pid, nodeId) => logs.get(`${pid}/${nodeId}`) || [];
-async function validate(project, node, body) {
+async function validate(project, node, body, held) { // held: Web Interface inputs whose node already has a value, so not sending one is fine
   const ops = []; const errors = [];
   for (const o of outputsOf(project, node)) {
     const where = `output "${o.name || o.id}"`;
     if (!o.t) continue; // not connected: ignored
     if (!o.path) { errors.push(`${where}: no JSON path is set in the node`); continue; }
     const v = getPath(body, o.path); const req = isRequired(o);
-    if (v === undefined || v === null) { if (req) errors.push(`${where}: "${o.path}" is missing`); continue; } // not sent: the node keeps its value
+    if (v === undefined || v === null) { if (req && !held?.has(o.id)) errors.push(`${where}: "${o.path}" is missing`); continue; } // not sent: the node keeps its value
     const spec = await specOf(project.id, o.t, modeOf(o));
     if (spec.kind !== 'file') { const r = checkValue(spec, v, o.path); if (r.error) errors.push(`${where}: ${r.error}`); else ops.push({ o, spec, value: r.value }); continue; }
     const rawType = o.typeMode === 'fixed' ? o.fixedType : String(o.typePath || '').trim() ? getPath(body, o.typePath) : undefined; const type = typeof rawType === 'string' ? normalizeType(rawType) : '';
@@ -113,13 +115,13 @@ async function validate(project, node, body) {
   }
   return { ops, errors };
 }
-export async function receive(pid, nodeId, body) {
+export async function receive(pid, nodeId, body, held) {
   const key = `${pid}/${nodeId}`; let project, node;
   try { project = getProject(pid); } catch { return { status: 404, body: { ok: false, error: 'project not found' } }; }
   node = project.nodes.find((n) => n.id === nodeId && (n.type === 'inwebhook' || n.type === 'webapp'));
   if (!node) return { status: 404, body: { ok: false, error: 'webhook node not found' } };
   if (body === null || typeof body !== 'object' || Array.isArray(body)) { addLog(key, { ok: false, status: 400, summary: 'body is not a JSON object' }); return { status: 400, body: { ok: false, error: 'the body must be a JSON object' } }; }
-  const { ops, errors } = await validate(project, node, body);
+  const { ops, errors } = await validate(project, node, body, held);
   if (errors.length) { addLog(key, { ok: false, status: 422, summary: errors[0], errors }); return { status: 422, body: { ok: false, errors } }; }
   for (const op of ops) { // write files first, then change the project in one step
     const f = op.o.fmt;
@@ -184,7 +186,14 @@ export function startListener() {
   app.get('/hooks/:project/:node/openapi.json', auth, async (q, res) => { try { const d = await docOf(q); if (!d) return res.status(404).json({ ok: false, error: 'not found' }); res.json(d.openapi); } catch { res.status(404).json({ ok: false, error: 'not found' }); } });
   app.get('/hooks/:project/:node/schema', auth, async (q, res) => { try { const d = await docOf(q); if (!d) return res.status(404).json({ ok: false, error: 'not found' }); res.json(d.schema); } catch { res.status(404).json({ ok: false, error: 'not found' }); } });
   app.post('/hooks/:project/:node', auth, express.json({ limit: Math.ceil(MAX_BYTES * 4 / 3) + 1048576 }), async (q, res) => { try { const r = await receive(q.params.project, q.params.node, q.body); res.status(r.status).json(r.body); } catch (e) { res.status(500).json({ ok: false, error: e.message }); } });
-  // Web Interface nodes: the page and its API (webapp.js). Behind the same token check; the page is reached through the frontend port's proxy too.
+  // Web Interface nodes: the page and its API (webapp.js). Behind the editor's login AND the same token check: the token alone proves little, as the editor
+  // shows it to whoever can open it. Checked here and not in the frontend port's proxy, because this port can be reached directly too.
+  app.use(`${WEBAPP}/_login`, loginRoutes());
+  app.use(WEBAPP, (q, res, next) => { // everything under /webapp, so a new route there is behind the login too
+    if (signedIn(q)) return next();
+    const page = q.method === 'GET' && q.path.match(/^\/[^/]+\/[^/]+(\/player)?(\/)?$/); if (!page) return refuseSignIn(res);
+    return page[2] ? sendLoginPage(res, page[1] ? '../../../_login/' : '../../_login/', 401) : next(); // a page shows the login in its own place; without the last "/" it is only sent to the address that has it
+  });
   mountWebapp(app, { auth, receive, json: express.json({ limit: Math.ceil(MAX_BYTES * 4 / 3) + 1048576 }) });
   app.use((err, q, res, _n) => (q.path.startsWith('/mcp/') ? res.status(err.status || 400).json({ jsonrpc: '2.0', id: null, error: { code: err.type === 'entity.parse.failed' ? -32700 : -32600, message: err.type === 'entity.parse.failed' ? 'Parse error: the body is not valid JSON' : err.message } }) : res.status(err.status || 400).json({ ok: false, error: err.type === 'entity.parse.failed' ? 'the body is not valid JSON' : err.message })));
   const s = http.createServer(app); server = s;

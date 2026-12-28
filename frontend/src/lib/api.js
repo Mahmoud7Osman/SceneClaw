@@ -6,6 +6,12 @@ export const api = {
   groups: () => fetch('/api/groups').then(j),
   saveGroups: (groups) => fetch('/api/groups', body('PUT', { groups })).then(j),
   assignProject: (project, group, after) => fetch('/api/groups/assign', body('POST', { project, group, after })).then(j),
+  // make a group and move the project into it; the server picks the id (its own slug rule), so it is found by being new
+  moveToNewGroup: async (project, name) => {
+    const { groups } = await api.groups(); const old = new Set(groups.map((g) => g.id));
+    const made = (await api.saveGroups([...groups, { name, projects: [] }])).groups.find((g) => !old.has(g.id));
+    await api.assignProject(project, made.id); return made;
+  },
   createProject: (name) => fetch('/api/projects', body('POST', { name })).then(j),
   project: (id, open) => fetch(`/api/projects/${id}${open ? '?open=1' : ''}`).then(j), // open: the project is being opened (fires its Startup Trigger)
   saveProject: (id, data) => fetch(`/api/projects/${id}`, body('PUT', data)).then(j),
@@ -76,10 +82,17 @@ export const api = {
   fishSaveKey: (apiKey) => fetch('/api/fish/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey }) }).then(j),
   fishTest: () => fetch('/api/fish/test', { method: 'POST' }).then(j),
   fishVoices: () => fetch('/api/fish/voices').then(j),
-  vdesktopProfile: (pid) => fetch(`/api/projects/${pid}/vdesktop/profile`).then(j),
+  vdesktopProfile: (pid, node, machine) => fetch(`/api/projects/${pid}/vdesktop/profile?${new URLSearchParams({ node, machine })}`).then(j),
+  machines: () => fetch('/api/machines').then(j),
+  machineCreate: (body) => fetch('/api/machines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(j),
+  machineRename: (id, name) => fetch(`/api/machines/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).then(j),
+  machineApps: () => fetch('/api/machines/apps').then(j), // programs of this computer that can be added to a machine's dock
+  machineAppIcon: (app) => `/api/machines/apps/${encodeURIComponent(app)}/icon`,
+  machineSetApps: (id, apps) => fetch(`/api/machines/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apps }) }).then(j),
+  machineDelete: (id) => fetch(`/api/machines/${id}`, { method: 'DELETE' }).then(j),
   vdesktopSignIn: (pid, url) => fetch(`/api/projects/${pid}/vdesktop/signin`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(j),
   vdesktopForget: (pid) => fetch(`/api/projects/${pid}/vdesktop/profile`, { method: 'DELETE' }).then(j),
-  vdesktopClose: (pid) => fetch(`/api/projects/${pid}/vdesktop/desktop/close`, { method: 'POST' }).then(j),
+  vdesktopClose: (pid, node, machine) => fetch(`/api/projects/${pid}/vdesktop/desktop/close?${new URLSearchParams({ node, machine })}`, { method: 'POST' }).then(j),
   fishVoiceLibrary: (o = {}) => fetch('/api/fish/voices?' + new URLSearchParams({ library: '1', ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])) })).then(j), // every PUBLIC voice: { language, title, sort, page }
   fishDeleteVoice: (id) => fetch('/api/fish/voices/' + encodeURIComponent(id), { method: 'DELETE' }).then(j),
   skillSources: () => fetch('/api/skill-sources').then(j),
@@ -169,25 +182,41 @@ export function uploadWithProgress(scope, kind, file, onProgress, dir = '') {
   });
 }
 
-// Share a project / group as a ZIP (backend lib/package.js). kind: 'project' | 'group'
-const pkgBase = (kind, id) => `/api/${kind === 'group' ? 'groups' : 'projects'}/${encodeURIComponent(id)}/package`;
-// opts: { videos, transcripts, assets, examples, outputs, history, globals, clips: bool, missing: 'empty' | 'prompt' } (what travels in the ZIP)
+// Share a project / group as a .sceneclaw file (backend lib/package.js). kind: 'project' | 'group'
+const pkgOwner = (kind, id) => `/api/${kind === 'group' ? 'groups' : 'projects'}/${encodeURIComponent(id)}`;
+const pkgBase = (kind, id) => `${pkgOwner(kind, id)}/package`;
+// opts: { videos, transcripts, assets, examples, outputs, history, globals, clips: bool, missing: 'empty' | 'prompt' } (what travels in the file)
 const pkgQuery = (o) => `?${new URLSearchParams(Object.entries(o || {}).map(([k, v]) => [k, typeof v === 'boolean' ? (v ? '1' : '0') : String(v)]))}`;
 api.packageInfo = (kind, id, opts) => fetch(pkgBase(kind, id) + pkgQuery(opts)).then(j);
-api.buildPackage = (kind, id, opts) => fetch(pkgBase(kind, id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts || {}) }).then(j);
-// Import a package ZIP with upload progress. group: a group id a single project is filed into.
-export function importPackage(file, onProgress, group = '') {
-  return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
-    x.open('POST', `/api/package/import${group ? `?group=${encodeURIComponent(group)}` : ''}`);
-    x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
-    x.onload = () => { if (x.status < 300) return resolve(JSON.parse(x.responseText)); let m = ''; try { m = JSON.parse(x.responseText).error; } catch { /* not json */ } reject(new Error(m || x.statusText || `HTTP ${x.status}`)); };
-    x.onerror = () => reject(new Error('network error'));
-    x.send(file);
-  });
-}
+api.buildPackage = (kind, id, opts) => fetch(pkgBase(kind, id), body('POST', opts || {})).then(j); // opts as above + { password, detailsFirst }
+// Details & terms of a project / group (backend lib/details.js), and the user's own templates for them
+api.details = (kind, id) => fetch(`${pkgOwner(kind, id)}/details`).then(j);
+api.saveDetails = (kind, id, details, replace) => fetch(`${pkgOwner(kind, id)}/details`, body('PUT', { details, replace })).then(j);
+api.detailsTemplates = () => fetch('/api/details-templates').then(j);
+api.saveDetailsTemplate = (name, details) => fetch('/api/details-templates', body('POST', { name, details })).then(j);
+api.deleteDetailsTemplate = (id) => fetch(`/api/details-templates/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(j);
+// Import a .sceneclaw (or older .zip) file, with upload progress. First the upload: the answer says what the file needs (a password, accepted terms).
+const failed = (status, data, text) => Object.assign(new Error(data?.error || text || `HTTP ${status}`), { status, code: data?.code });
+const send = (url, file, onProgress) => new Promise((resolve, reject) => {
+  const x = new XMLHttpRequest(); x.open('POST', url);
+  x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+  x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch { /* not json */ } if (x.status < 300) resolve(d); else reject(failed(x.status, d, x.statusText)); };
+  x.onerror = () => reject(new Error('network error')); x.send(file);
+});
+const step = async (url, opts) => { const r = await fetch(url, opts); const d = await r.json().catch(() => null); if (!r.ok) throw failed(r.status, d, r.statusText); return d; };
+const upUrl = (token, what = '') => `/api/package/upload/${encodeURIComponent(token)}${what}`;
+api.packageUpload = (file, onProgress) => send(`/api/package/upload?name=${encodeURIComponent(file.name)}`, file, onProgress);
+api.packageUnlock = (token, password) => step(upUrl(token, '/unlock'), body('POST', { password }));
+api.packageImport = (token, data) => step(upUrl(token, '/import'), body('POST', data)); // { password, accepted, acceptedBy, group }
+api.packageCancel = (token) => fetch(upUrl(token), { method: 'DELETE' }).catch(() => {});
+api.packageImportNow = (file, onProgress, group = '') => send(`/api/package/import${group ? `?group=${encodeURIComponent(group)}` : ''}`, file, onProgress); // a backend from before the steps above
 
 // Web Interface node (backend lib/webapp.js).
 api.webappDoc = (pid, node, body) => fetch(`/api/projects/${pid}/webapp/${node}/doc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(j);
 api.webappToken = (pid, node) => fetch(`/api/projects/${pid}/webapp/${node}/token`, { method: 'POST' }).then(j);
 export const fixlistFrameUrl = (pid, id, v) => `/api/projects/${pid}/fixlist/${id}/frame${v ? `?v=${v}` : ''}`;
+// signed terms (backend lib/signature.js): sign the terms of an uploaded file, get the PDF, and check a PDF somebody sent back
+api.packageSign = (token, data) => step(upUrl(token, '/sign'), body('POST', data)); // { name, image, tz, accepted, password }
+api.signedPdf = (id) => `/api/signatures/${encodeURIComponent(id)}/pdf`;
+api.sharedFiles = () => step('/api/signatures/shared');
+api.checkSigned = (file) => step('/api/signatures/check', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });

@@ -4,6 +4,7 @@ import Icon from '../Icon.jsx';
 import { api } from '../../lib/api.js';
 import { copyText } from '../../lib/links.js';
 import { toast } from '../../lib/notify.jsx';
+import { ask } from '../../lib/ask.jsx';
 
 const rid = () => Math.random().toString(36).slice(2, 8);
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -146,7 +147,7 @@ export default function WebhookInSection({ project, node, update }) {
       <div className="whx-h">Authentication</div>
       <div className="whx-token"><code className="grow ellipsis">{doc ? (show ? doc.token : '•'.repeat(32)) : '…'}</code>
         <button className="mini" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>{doc && <CopyBtn text={doc.token} label="Copy" />}
-        <button className="mini" title="Invalidates the old token" onClick={async () => { if (confirm('Generate a new token? Senders using the old one will stop working.')) { try { await api.webhookToken(project.id, node.id); load(); } catch (e) { setErr(e.message); } } }}>New</button></div>
+        <button className="mini" title="Invalidates the old token" onClick={async () => { if (await ask('Make a new token?', { text: 'Senders that use the old one stop working.', ok: 'Make a new token', danger: true })) { try { await api.webhookToken(project.id, node.id); load(); } catch (e) { setErr(e.message); } } }}>New</button></div>
       <div className="muted small">Send it as <code>Authorization: Bearer &lt;token&gt;</code>.</div>
       {cfg && <><div className="whx-h">Listener</div>
         <div className="whx-listen"><input value={cfg.host} onChange={(e) => setCfg({ ...cfg, host: e.target.value })} title="127.0.0.1 = this computer only" /><input type="number" value={cfg.port} onChange={(e) => setCfg({ ...cfg, port: e.target.value })} /><button className="mini" onClick={saveCfg}>Apply</button></div>

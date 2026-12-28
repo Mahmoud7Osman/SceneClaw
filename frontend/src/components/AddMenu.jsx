@@ -1,11 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon.jsx';
+import './addmenu.css';
 import { api } from '../lib/api.js';
 import { toast } from '../lib/notify.jsx';
 import { NODE_DRAG, setDrag } from '../lib/dragNode.js';
 import { presetTypeLabel, presetLabel, presetHint } from './NodePresets.jsx';
+import { TONE } from '../lib/nodeTone.js';
+import { MOVE } from '../lib/nodeSection.js';
+import { useSteady } from '../lib/steady.js';
 import { ATTACH_ICON, ATTACH_LABEL, ATTACH_HINT, isAttachment, isTerminal, nodeTitle } from '../lib/graph.js';
+import { ask, askText } from '../lib/ask.jsx';
 
 const SECTIONS = [
   { id: 'timeline', label: 'Timeline', icon: 'film', color: '#7c5cff', hint: 'The chain from Start to Finish' },
@@ -18,31 +23,6 @@ const SECTIONS = [
   { id: 'annotation', label: 'Annotation', icon: 'edit', color: '#ff5c7a', hint: 'Draw on the canvas · saved with the project, not rendered' },
   { id: 'global', label: 'Global Nodes', icon: 'archive', color: '#a78bfa', hint: 'Everything you saved to Global: nodes, node groups, SceneClaw clips and templates. Manage them here (rename, delete, share, import)' },
 ];
-// which section each built-in node lives in (the rest stay where they are declared)
-// per-node colour + icon (falls back to the section's colour / the node's own icon): True is green, False red, and so on
-const TONE = {
-  truevalue: { c: '#22c55e', icon: 'check' }, falsevalue: { c: '#ef4444', icon: 'x' }, variable: { c: '#38bdf8', icon: 'box' }, setvalue: { c: '#fbbf24', icon: 'pen' },
-  randomnumber: { c: '#e879f9', icon: 'star' }, arithmetic: { c: '#facc15', icon: 'plus' }, compare: { c: '#60a5fa', icon: 'sliders' }, repeat: { c: '#fb923c', icon: 'refresh' },
-  listiter: { c: '#2dd4bf', icon: 'list' }, mapiter: { c: '#22d3ee', icon: 'grid' }, strtransform: { c: '#a78bfa', icon: 'type' }, strsplit: { c: '#f472b6', icon: 'scissors' },
-  // timeline
-  video: { c: '#7c5cff' }, manim: { c: '#3b82f6' }, three: { c: '#14b8a6' }, hyperframes: { c: '#f43f5e' }, transition: { c: '#f59e0b' },
-  // agents + toolbox
-  transmod: { c: '#a3e635' }, agentnode: { c: '#e879f9' }, vdesktop: { c: '#22d3ee' }, screencast: { c: '#2dd4bf' }, wpm: { c: '#94a3b8' }, actionsync: { c: '#0ea5e9' }, scriptwriter: { c: '#f472b6' }, voicebox: { c: '#fb923c' }, research: { c: '#60a5fa' }, webcontext: { c: '#38bdf8' }, templategen: { c: '#a78bfa' },
-  glbmaker: { c: '#2dd4bf' }, autocut: { c: '#f87171' }, transcriptsplit: { c: '#fbbf24' }, mediainject: { c: '#34d399' }, transcribe: { c: '#818cf8' },
-  pptx: { c: '#fb7185' }, pptemplate: { c: '#c084fc' }, previewscreen: { c: '#22d3ee' }, framepuller: { c: '#4ade80' }, base64enc: { c: '#94a3b8' }, base64dec: { c: '#cbd5e1' },
-  chromakey: { c: '#22c55e' }, mediasplit: { c: '#f97316' }, mediamerge: { c: '#06b6d4' }, recorder: { c: '#ef4444' },
-  // fish audio
-  fishhealth: { c: '#4ade80' }, fishprofile: { c: '#06b6d4' }, fishclone: { c: '#8b5cf6' }, fishscript: { c: '#f472b6' },
-  // mcp / http
-  inwebhook: { c: '#38bdf8' }, outwebhook: { c: '#fb923c' }, webapp: { c: '#a78bfa' }, mcpserver: { c: '#2dd4bf' },
-  // sub-nodes
-  prompt: { c: '#fbbf24' }, context: { c: '#60a5fa' }, media: { c: '#f472b6' }, transcript: { c: '#818cf8' }, examples: { c: '#34d399' }, assets: { c: '#fb923c' }, brand: { c: '#e879f9' },
-  skill: { c: '#facc15' }, music: { c: '#a78bfa' }, sfx: { c: '#22d3ee' }, template: { c: '#2dd4bf' }, mcptool: { c: '#38bdf8' },
-  // annotation
-  text: { c: '#f1f5f9' }, rect: { c: '#60a5fa' }, circle: { c: '#f472b6' }, reroute: { c: '#fbbf24' }, pen: { c: '#ff5c7a' },
-  delay: { c: '#f59e0b', icon: 'timer' }, shellcmd: { c: '#4ade80', icon: 'terminal' }, startup: { c: '#34d399', icon: 'play' },
-};
-const MOVE = { screencast: 'agents', vdesktop: 'agents', setvalue: 'logic', randomnumber: 'logic', arithmetic: 'logic', scriptwriter: 'agents', research: 'agents', webcontext: 'agents', templategen: 'agents', glbmaker: 'agents', autocut: 'agents', transcriptsplit: 'agents', mediainject: 'agents', startup: 'logic', delay: 'logic', variable: 'logic', compare: 'logic', shellcmd: 'logic', inwebhook: 'mcp', webapp: 'mcp', outwebhook: 'mcp', mcpserver: 'mcp', mcptool: 'mcp', fishprofile: 'fish', fishclone: 'fish', fishscript: 'fish', agentnode: 'agents', strtransform: 'logic', fishhealth: 'fish', listiter: 'logic', mapiter: 'logic', truevalue: 'logic', falsevalue: 'logic', repeat: 'logic', strsplit: 'logic' };
 const ITEMS = [
   { s: 'annotation', type: 'text', icon: 'T', label: 'Text', hint: 'Click on the canvas and type', kw: 'annotation annotate paint draw note label text write' },
   { s: 'annotation', type: 'rect', icon: '▭', label: 'Rectangle', hint: 'Drag to draw a box', kw: 'annotation annotate paint draw rectangle box square shape' },
@@ -55,12 +35,15 @@ const ITEMS = [
   { s: 'timeline', type: 'hyperframes', icon: 'globe', label: 'Hyperframe Video Node', hint: 'A video node whose overlay is a HyperFrames composition (HTML, CSS, GSAP), written by the Hyperframe Agent: same sub-nodes as a Video node', kw: 'hyperframe hyperframes html css gsap motion graphics kinetic typography web overlay heygen video node' },
   { s: 'timeline', type: 'transition', icon: 'swap', label: 'Transition node', hint: 'Between two video nodes', kw: 'transition fade slide wipe flip cut' },
   { s: 'toolbox', type: 'agentnode', icon: 'bot', label: 'Agent', hint: 'A general Claude agent: a Skill node = its instructions and everything it needs; Task, Model and Effort in → its answer out (a text Variable)', kw: 'agent claude llm ai assistant prompt instructions skill task model effort haiku sonnet opus system prompt' },
+  { s: 'toolbox', type: 'slidegen', icon: 'grid', label: 'Slide Generation Agent', hint: 'A Task (and a Prompt with general instructions) → an animated slide deck in an Assets node, checked slide by slide. See it in a Preview Screen; a Virtual Desktop Agent can present it', kw: 'slide slides deck presentation powerpoint ppt keynote hyperframe hyperframes agent explain lecture' },
   { s: 'toolbox', type: 'vdesktop', icon: 'monitor', label: 'Virtual Desktop Agent', hint: 'Records a browser on a private virtual screen, doing what the narration’s transcript says, word for word (or a Prompt’s task). Recording + timed action list out (no voice)', kw: 'virtual desktop agent screen record recording browser computer use tutorial demo how to walkthrough click type scroll website xvfb screencast transcript' },
-  { s: 'toolbox', type: 'screencast', icon: 'pen', label: 'Screencast Scripting Agent', hint: 'A draft script and/or instructions in → a voiceover that can be performed on screen, with every claim checked online', kw: 'screencast scripting script agent narration voiceover writer screen recording fact check verify research web search virtual desktop' },
+  { s: 'toolbox', type: 'planner', icon: 'pen', label: 'Action Planner Agent', hint: 'Record first, narrate afterwards: researches, checks the claims and writes the actions a Virtual Desktop Agent performs (and, if you enable slides, a brief for them)', kw: 'action planner plan agent research actions record first narrate afterwards screencast tutorial lesson' },
+  { s: 'toolbox', type: 'screencast', icon: 'pen', label: 'Screencast Scripting Agent', hint: 'A draft script and/or instructions in → a voiceover that can be performed on screen, with every claim checked online. Links and code are named, not read out, and go to the recorder on their own port', kw: 'screencast scripting script agent narration voiceover writer screen recording fact check verify research web search virtual desktop' },
   { s: 'toolbox', type: 'actionsync', icon: 'timer', label: 'Action Sync', hint: 'Recording + action list + any speech (Fish Audio, VoiceBox, upload) → one video where each action happens when its words are said', kw: 'action sync synchronize narration voice over speech align timing screen recording virtual desktop freeze cut transcript' },
   { s: 'toolbox', type: 'wpm', icon: 'chart', label: 'WPM Calculator', hint: 'A speech (Media) + its Transcript → how many words a minute the voice speaks (a number)', kw: 'wpm calculator words per minute speaking rate speed voice pace transcript media' },
   { s: 'toolbox', type: 'scriptwriter', icon: 'pen', label: 'Script Writer Agent', hint: 'Prompt and Context in → narration script out (a Variable)', kw: 'script writer narration narrator write text claude voiceover' },
   { s: 'toolbox', type: 'voicebox', icon: 'volume', label: 'VoiceBox', hint: 'Script in → speech → Media node', kw: 'voice voicebox narration narrator speech tts audio script' },
+  { s: 'toolbox', type: 'voiceboxpatch', icon: 'volume', label: 'VoiceBox (delay-patch)', hint: 'VoiceBox plus <delay 5s> / <delay 1m> tags: exact silences, joined locally', kw: 'voice voicebox delay patch patched pause silence wait seconds minutes speech tts narration' },
   { s: 'toolbox', type: 'strsplit', icon: 'swap', label: 'String Splitter', hint: 'Splits a text into a List like Python\'s text.split("…"): the separator disappears, nothing is trimmed. Text + separator in, a List Variable out', kw: 'string splitter split separator delimiter list python cut divide tokens csv' },
   { s: 'toolbox', type: 'repeat', icon: 'swap', label: 'Repeat', hint: 'A while loop: Evaluate condition runs a Comparison Operator (wire its True back to Condition); while it is true, Do fires and the loop waits for what it started; when false, On Finish fires', kw: 'repeat while loop condition comparison evaluate do until iterate' },
   { s: 'toolbox', type: 'listiter', icon: 'swap', label: 'List Iterator', hint: 'Goes through a List Variable item by item: each item is put into a Variable, then Next fires. Break stops it, Continue skips ahead, On Finish fires after the last item', kw: 'list iterator loop for each foreach repeat iterate array items next break continue' },
@@ -69,15 +52,16 @@ const ITEMS = [
   { s: 'toolbox', type: 'fishhealth', icon: 'check', label: 'Fish Audio Health Check', hint: 'Checks the Fish Audio API key and gives the API credit left, as a number Variable. The key can come from a text Variable; On Fail fires if the key is rejected', kw: 'fish audio health check balance credit api key status wallet account test' },
   { s: 'toolbox', type: 'fishprofile', icon: 'mic', label: 'Fish Voice Profile', hint: 'Audio samples (Media nodes) in → a voice on your Fish Audio account → its voice ID out, as a Variable', kw: 'fish audio voice profile clone cloning samples voice id reference instant voice model train' },
   { s: 'toolbox', type: 'fishclone', icon: 'volume', label: 'Fish Voice Clone', hint: 'A script + a Fish voice ID in → speech in that voice → a Media node', kw: 'fish audio voice clone speech tts narration narrator generate script speak s3 pro' },
+  { s: 'toolbox', type: 'fishpatch', icon: 'volume', label: 'Fish Patched Generation (delay-patch)', hint: 'Fish Voice Clone plus <delay 5s> / <delay 1m> tags: exact silences Fish Audio cannot make, joined locally', kw: 'fish audio delay patch patched pause silence wait seconds minutes speech tts narration voice clone' },
   { s: 'toolbox', type: 'fishscript', icon: 'type', label: 'Fish Scripting Agent', hint: 'A script (Variable) + extra instructions in → the same script with Fish Audio tags ([break], <slow>…) out, as a Variable', kw: 'fish audio scripting agent script tags pause break long-break slow delay emotion whisper emphasis narration pacing' },
   { s: 'toolbox', type: 'transcribe', icon: 'transcript', label: 'Transcribe', hint: 'Media in → Transcript node out', kw: 'transcribe transcript cohere transcribe 2 speech to text subtitles words' },
   { s: 'toolbox', type: 'research', icon: 'search', label: 'Research Agent', hint: 'Prompt and links in → Context node out', kw: 'research web search links facts notes' },
   { s: 'toolbox', type: 'webcontext', icon: 'globe', label: 'Web Context Agent', hint: 'Link (+ prompt) in → notes from the page, as a Context node', kw: 'web context browser website page link read scrape info facts notes' },
   { s: 'toolbox', type: 'pptx', icon: 'chart', label: 'Presentation Parser → Video Nodes', hint: '.pptx in → a chain of Video nodes (slide picture + notes), beside the timeline', kw: 'presentation parser video nodes powerpoint pptx ppt slides deck presentation keynote notes' },
   { s: 'toolbox', type: 'pptemplate', icon: 'palette', label: 'Presentation as Template', hint: 'Presentation in → an Assets node with its logos and visuals (no duplicates) + one Examples node per slide picture', kw: 'presentation template powerpoint pptx ppt odp keynote slides deck logo logos visuals images extract assets brand branding examples screenshots' },
-  { s: 'toolbox', type: 'webapp', icon: 'globe', label: 'Web Interface', hint: 'A professional dashboard page that gives this project buttons and inputs from any device, through the reverse proxy', kw: 'web interface application app page website frontend form button ui interface mobile phone dashboard remote control http server inputs' },
+  { s: 'toolbox', type: 'webapp', icon: 'globe', label: 'Web Interface', hint: 'A professional dashboard page that gives this project buttons, inputs, results and previews from any device, with its own menu pages', kw: 'web interface application app page website frontend form button ui interface mobile phone dashboard remote control http server inputs' },
   { s: 'toolbox', type: 'inwebhook', icon: 'inbox', label: 'Incoming Webhook', hint: 'Receives JSON (and files as base64) from outside and feeds the sub-nodes you wire its outputs to', kw: 'incoming webhook http api request post receive trigger inbox endpoint' },
-  { s: 'toolbox', type: 'previewscreen', icon: 'media', label: 'Preview Screen', hint: 'A small TV on the canvas: plays the Remotion live preview, or whatever you wire into its input (a Media / Assets node: video, audio, image)', kw: 'preview screen tv monitor player play watch listen video audio live remotion' },
+  { s: 'toolbox', type: 'previewscreen', icon: 'media', label: 'Preview Screen', hint: 'A small TV on the canvas: plays the Remotion live preview, or whatever you wire into its input (a Media / Assets node: video, audio, image). Its right port shows the same on a Web Interface page', kw: 'preview screen tv monitor player play watch listen video audio live remotion' },
   { s: 'toolbox', type: 'framepuller', icon: 'image', label: 'Single-Frame Puller', hint: 'One frame of the video as a picture, at a % of its length (0% first frame, 100% last). Input: Finish → Preview or a Video node; output: an image', kw: 'single frame puller still screenshot thumbnail image picture grab capture percent first last frame remotion' },
   { s: 'toolbox', type: 'base64enc', icon: 'file', label: 'Base64 Encoder', hint: 'A Media / Assets / Transcript / Context node in → JSON {type, data (base64)} into a Variable', kw: 'base64 encode encoder json blob bytes serialize text string file' },
   { s: 'toolbox', type: 'base64dec', icon: 'file', label: 'Base64 Decoder', hint: 'A Variable holding JSON {type, data (base64)} in → a Media / Assets / Transcript / Context node', kw: 'base64 decode decoder json blob bytes deserialize text string file' },
@@ -117,15 +101,30 @@ const haystack = (n) => [nodeTitle(n), isAttachment(n) ? ATTACH_LABEL[n.type] : 
 const matches = (text, q) => q.toLowerCase().split(/\s+/).filter(Boolean).every((t) => text.includes(t));
 const Plus = () => (<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>);
 
+// One card. memo + the steady `on` functions: moving to another card redraws the two that change, not the whole list.
+const Card = memo(function Card({ i, active, c, icon, title, sub, tag, cls = '', q, drag, on }) {
+  return (<button data-i={i} {...(drag ? { draggable: true, onDragStart: (e) => on.dragStart(e, i), onDragEnd: on.dragEnd } : {})} className={`nl-card ${active ? 'active' : ''} ${cls}`} style={{ '--c': c, '--i': i }} role="menuitem" onPointerMove={() => on.over(i)} onFocus={() => on.over(i)} onClick={() => on.run(i)}>
+    <span className="nl-tile"><Icon name={icon} size={21} /></span><span className="nl-txt">{tag && <i>{tag}</i>}<b><Hit text={title} q={q} /></b><small>{sub}</small></span></button>);
+});
+const REACH = 200; // px around a card in which the pointer's light can touch it (the CSS gradients end at ~160)
+
 // The "+ Nodes" button (bottom-left of the canvas). Sections: Timeline, Toolbox, Sub-nodes (attachments), Annotation; search spans all of them.
+// where an element sits inside a (positioned) box, ignoring transforms, so a running entrance animation does not shift the result
+const offsetIn = (el, box) => { let x = 0, y = 0; for (let e = el; e && e !== box; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; } return { x, y, w: el.offsetWidth, h: el.offsetHeight }; };
+const putOver = (mark, el, box) => { if (!mark) return; if (!el) { mark.style.opacity = 0; return; } const o = offsetIn(el, box); mark.style.opacity = 1; for (const k of ['x', 'y', 'w', 'h']) mark.style.setProperty(`--${k}`, `${o[k]}px`); };
+// the searched words, underlined in a card's name
+const Hit = ({ text, q }) => { const w = q.trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); if (!w.length) return text; return String(text).split(new RegExp(`(${w.join('|')})`, 'ig')).map((x, k) => (k % 2 ? <mark key={k}>{x}</mark> : x)); };
+
 export default function AddMenu({ onAdd, onAnnotate, selectedLabel, nodes = [], onFocus, onAddPreset, onAddClip, onAddTemplate, onManagePresets, onSharePreset }) {
   const [open, setOpen] = useState(false); const [q, setQ] = useState(''); const [tab, setTab] = useState('timeline'); const [active, setActive] = useState(0);
   const ref = useRef(); const pop = useRef(); const input = useRef(); const [dragging, setDragging] = useState(false); const [glob, setGlob] = useState({ presets: null, clips: null });
+  const body = useRef(); const stage = useRef(); const glide = useRef(); const rail = useRef(); const pill = useRef(); const byKey = useRef(false); const lightRaf = useRef(0); const [dir, setDir] = useState(1);
   const close = () => { setOpen(false); setQ(''); };
+  const goTab = (id) => { const at = (x) => SECTIONS.findIndex((s) => s.id === x); setDir(at(id) < at(tab) ? -1 : 1); setTab(id); setQ(''); if (body.current) body.current.scrollTop = 0; };
   useEffect(() => {
-    const h = (e) => !ref.current?.contains(e.target) && !pop.current?.contains(e.target) && close();
+    const h = (e) => !ref.current?.contains(e.target) && !pop.current?.contains(e.target) && !e.target.closest?.('.ask') && close(); // a question asked from here belongs to it
     const k = (e) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape' && !document.querySelector('.ask')) close();
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setOpen(true); setTimeout(() => input.current?.focus(), 0); }
     };
     window.addEventListener('pointerdown', h, true); window.addEventListener('mousedown', h, true); window.addEventListener('keydown', k);
@@ -135,8 +134,8 @@ export default function AddMenu({ onAdd, onAnnotate, selectedLabel, nodes = [], 
   useEffect(() => { if (open) { setTimeout(() => input.current?.focus(), 0); loadGlob(); } }, [open]);
   // managing a saved node right on its row: rename, delete (and share, for nodes and groups)
   const manage = {
-    rename: async (x) => { const n = prompt('Rename', x.raw.name); if (n && n.trim()) { try { await (x.kind === 'preset' ? api.renamePreset(x.raw.id, n.trim()) : api.renameClip(x.raw.id, n.trim())); loadGlob(); } catch (e) { toast('Could not rename', e.message, 'error'); } } },
-    del: async (x) => { if (!confirm(`Delete “${x.t.label}” from Global? Nodes already added from it are not affected.`)) return; try { await (x.kind === 'preset' ? api.deletePreset(x.raw.id) : api.deleteClip(x.raw.id)); toast('Deleted', x.t.label); loadGlob(); } catch (e) { toast('Could not delete', e.message, 'error'); } },
+    rename: async (x) => { const n = await askText('Rename', { value: x.raw.name, ok: 'Rename' }); if (n && n.trim()) { try { await (x.kind === 'preset' ? api.renamePreset(x.raw.id, n.trim()) : api.renameClip(x.raw.id, n.trim())); loadGlob(); } catch (e) { toast('Could not rename', e.message, 'error'); } } },
+    del: async (x) => { if (!(await ask(`Delete “${x.t.label}” from Global?`, { text: 'Nodes already added from it are not affected.', ok: 'Delete', danger: true }))) return; try { await (x.kind === 'preset' ? api.deletePreset(x.raw.id) : api.deleteClip(x.raw.id)); toast('Deleted', x.t.label); loadGlob(); } catch (e) { toast('Could not delete', e.message, 'error'); } },
     share: (x) => { close(); onSharePreset?.(x.raw); },
   };
   useEffect(() => setActive(0), [q, tab]);
@@ -156,52 +155,84 @@ export default function AddMenu({ onAdd, onAnnotate, selectedLabel, nodes = [], 
   }, [glob, q, tab, searching]);
   const list = [...items.map((t) => ({ kind: 'add', t })), ...globals.map((x) => ({ kind: 'global', t: x.t })), ...found.map((n) => ({ kind: 'node', n }))];
   const run = (it) => { if (!it) return; close(); if (it.kind === 'add') (it.t.s === 'annotation' ? onAnnotate(it.t.type) : onAdd(it.t.type)); else if (it.kind === 'global') it.t.pick(); else onFocus(it.n.id); };
+  // the arrows move by position on screen (the list has two columns); PageUp / PageDown switch the section
+  const step = (dx, dy) => {
+    const box = stage.current; if (!box) return; const all = [...box.querySelectorAll('[data-i]')].map((el) => ({ i: Number(el.dataset.i), ...offsetIn(el, box) })); const c = all.find((o) => o.i === active); if (!c) { setActive(0); return; }
+    const to = all.filter((o) => (dy ? (dy > 0 ? o.y >= c.y + c.h - 2 : o.y + o.h <= c.y + 2) : Math.abs(o.y - c.y) < 6 && (o.x - c.x) * dx > 0)).sort((m, n) => (Math.abs(m.y - c.y) - Math.abs(n.y - c.y)) || (Math.abs(m.x - c.x) - Math.abs(n.x - c.x)))[0];
+    if (to) { byKey.current = true; setActive(to.i); }
+  };
   const onKey = (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(list.length - 1, a + 1)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
+    const go = { ArrowDown: [0, 1], ArrowUp: [0, -1], ...(searching ? {} : { ArrowLeft: [-1, 0], ArrowRight: [1, 0] }) }[e.key]; // while there is text, left / right belong to the text cursor
+    if (go) { e.preventDefault(); step(...go); }
+    else if (e.key === 'PageDown' || e.key === 'PageUp') { e.preventDefault(); const n = SECTIONS.length; const at = SECTIONS.findIndex((x) => x.id === tab); goTab(SECTIONS[(at + (e.key === 'PageDown' ? 1 : n - 1)) % n].id); }
     else if (e.key === 'Enter') { e.preventDefault(); run(list[active]); }
   };
+  // the highlight and the section pill sit over the active card / section; CSS makes them glide there
+  const place = () => {
+    const el = stage.current?.querySelector(`[data-i="${active}"]`); putOver(glide.current, el, stage.current); putOver(pill.current, searching ? null : rail.current?.querySelector('.on'), rail.current);
+    if (byKey.current && el) { byKey.current = false; el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  };
+  const placeRef = useRef(place); placeRef.current = place;
+  useLayoutEffect(() => { if (open) place(); });
+  useEffect(() => { if (!open || !stage.current) return undefined; const ro = new ResizeObserver(() => placeRef.current()); ro.observe(stage.current); return () => { ro.disconnect(); cancelAnimationFrame(lightRaf.current); lightRaf.current = 0; }; }, [open]);
+  // the light around the pointer: the cards near it get its position relative to themselves, so the edges of the neighbours light up too. The ones it cannot reach are
+  // left alone (moved out of the light once). Everything is measured here, where the layout is up to date, and only written in the frame.
+  const light = (e) => { if (lightRaf.current || !body.current) return; const { clientX: x, clientY: y } = e; const b = body.current;
+    const cards = [...b.querySelectorAll('.nl-card')].map((el) => { const o = el.getBoundingClientRect(); return [el, x - o.left, y - o.top, x > o.left - REACH && x < o.right + REACH && y > o.top - REACH && y < o.bottom + REACH]; });
+    lightRaf.current = requestAnimationFrame(() => { lightRaf.current = 0;
+      for (const [el, mx, my, near] of cards) { if (!near && !el._near) continue; el._near = near; el.style.setProperty('--mx', near ? `${mx}px` : '-400px'); el.style.setProperty('--my', near ? `${my}px` : '-400px'); } b.dataset.lit = ''; }); };
+  const unlight = () => { cancelAnimationFrame(lightRaf.current); lightRaf.current = 0; if (body.current) delete body.current.dataset.lit; };
   const color = (s) => SECTIONS.find((x) => x.id === s)?.color;
   const cur = SECTIONS.find((x) => x.id === tab); const count = (id) => (id === 'global' ? (glob.presets?.length || 0) + (glob.clips?.length || 0) : ALL.filter((t) => t.s === id).length);
   // drag a row onto the canvas: the drawer fades out of the way, the drop is handled by the canvas (App.jsx)
-  const dragProps = (t) => (t.s === 'annotation' ? {} : { draggable: true,
-    onDragStart: (e) => { e.dataTransfer.setData(NODE_DRAG, t.type || t.label); e.dataTransfer.effectAllowed = 'copy'; setDrag({ run: (at) => (t.pick ? t.pick(at) : onAdd(t.type, at)) }); setTimeout(() => setDragging(true), 0); },
-    onDragEnd: (e) => { setDrag(null); setDragging(false); if (e.dataTransfer?.dropEffect !== 'none') close(); } }); // a cancelled drag (Esc, or dropped outside the canvas) keeps the drawer open
-  const row = (t, i) => (<button key={t.type || t.label} {...dragProps(t)} title={t.s === 'annotation' ? undefined : 'Click to add, or drag onto the canvas'} className={`am-item ${i === active ? 'active' : ''}`} style={{ '--c': TONE[t.type]?.c || color(t.s) }} role="menuitem" onMouseEnter={() => setActive(i)} onClick={() => run(list[i])}>
-    <span className="am-ico"><Icon name={TONE[t.type]?.icon || t.icon} size={26} /></span><span className="am-txt"><b>{t.label}</b><small>{t.hint}</small></span></button>);
+  const on = useSteady().fns('cards', { over: (i) => { if (i !== active) setActive(i); }, run: (i) => run(list[i]),
+    dragStart: (e, i) => { const { t } = list[i]; e.dataTransfer.setData(NODE_DRAG, t.type || t.label); e.dataTransfer.effectAllowed = 'copy'; setDrag({ run: (at) => (t.pick ? t.pick(at) : onAdd(t.type, at)) }); setTimeout(() => setDragging(true), 0); },
+    dragEnd: (e) => { setDrag(null); setDragging(false); if (e.dataTransfer?.dropEffect !== 'none') close(); } }); // a cancelled drag (Esc, or dropped outside the canvas) keeps the drawer open
+  const nodeIcon = (n) => (isAttachment(n) ? ATTACH_ICON[n.type] : n.type === 'transition' ? 'swap' : isTerminal(n) ? (n.type === 'start' ? 'play' : 'stop') : 'play'); const nodeKind = (n) => (isAttachment(n) ? ATTACH_LABEL[n.type] : n.type);
+  const card = (i, key, props) => <Card key={key} i={i} active={i === active} q={q} on={on} {...props} />;
+  const row = (t, i, cls) => card(i, t.type || t.label, { c: TONE[t.type]?.c || color(t.s), icon: TONE[t.type]?.icon || t.icon, title: t.label, sub: t.hint, tag: searching && t.s !== 'global' ? SECTIONS.find((x) => x.id === t.s)?.label : '', cls, drag: t.s !== 'annotation' });
   const groups = [...new Set(globals.map((x) => x.group))];
+
+  // the detail strip shows the card you are on, with its whole description
+  const now = list[active]; const spot = !now ? null : now.kind === 'node' ? { c: '#a3a3ad', icon: nodeIcon(now.n), title: nodeTitle(now.n), text: `Already on the canvas (${nodeKind(now.n)}): go to it.${now.n.data?.text ? ` ${now.n.data.text.slice(0, 200)}` : ''}`, wires: '' }
+    : { c: TONE[now.t.type]?.c || color(now.t.s), icon: TONE[now.t.type]?.icon || now.t.icon, title: now.t.label, text: now.t.hint, wires: now.t.s === 'annotation' ? '' : now.t.s === 'attach' ? 'out' : 'in out' };
+  const sectionCount = (id) => (!searching ? count(id) : id === 'global' ? globals.length : items.filter((t) => t.s === id).length);
 
   return (<div className="am" ref={ref}>
     <button className={`am-btn ${open ? 'open' : ''}`} onClick={() => (open ? close() : setOpen(true))} aria-haspopup="menu" aria-expanded={open} title="Add nodes (Ctrl+K)"><Plus /> Nodes</button>
-    {open && createPortal(<div className={`am-pop drawer${dragging ? ' dragging' : ''}`} role="menu" ref={pop}>
-      <div className="am-search">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+    {open && createPortal(<div className={`nl${dragging ? ' dragging' : ''}`} role="menu" ref={pop} style={{ '--nc': spot?.c || cur.color, '--sc': cur.color }}>
+      <div className="nl-search">
+        <Icon name="search" size={19} />
         <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="Search nodes, tools and saved nodes…" aria-label="Search" />
-        {q && <button className="ghost mini" onClick={() => { setQ(''); input.current?.focus(); }} title="Clear"><Icon name="x" /></button>}
-        <button className="ghost mini am-x" onClick={close} title="Close (Esc)"><Icon name="x" size={14} /></button>
+        {q && <button className="ghost mini" onClick={() => { setQ(''); input.current?.focus(); }} title="Clear the search">Clear</button>}
+        <button className="nl-ic" onClick={close} title="Close (Esc)" aria-label="Close"><Icon name="x" size={14} /></button>
       </div>
-      <div className="am-main">
-        {!searching && <div className="am-rail" role="tablist">{SECTIONS.map((x) => (<button key={x.id} role="tab" aria-selected={tab === x.id} className={tab === x.id ? 'on' : ''} style={{ '--c': x.color }} onClick={() => setTab(x.id)}><span className="am-rico"><Icon name={x.icon} size={17} /></span><span className="am-rlabel">{x.label}</span><em>{count(x.id)}</em></button>))}</div>}
-        <div className="am-body">
-          {!searching && <div className="am-sub">{cur.hint}</div>}
-          {!searching && tab === 'global' && <button className="am-import" onClick={() => { close(); onManagePresets?.(); }}><Icon name="download" size={15} /> Manage Global nodes · import a .json / .zip…</button>}
-          {items.map((t) => row(t, list.findIndex((x) => x.t === t)))}
-          {groups.map((g) => (<React.Fragment key={g}><div className="am-sub am-group">{g}</div>{globals.filter((x) => x.group === g).map((x) => (<div className="am-gwrap" key={g + x.g}>{row(x.t, list.findIndex((y) => y.t === x.t))}
-            <div className="am-acts">
-              {x.kind === 'preset' && <button className="ghost mini" title="Share as a .json / .zip file" onClick={() => manage.share(x)}><Icon name="upload" size={14} /></button>}
-              <button className="ghost mini" title="Rename" onClick={() => manage.rename(x)}><Icon name="edit" size={14} /></button>
-              <button className="ghost mini danger" title="Delete from Global" onClick={() => manage.del(x)}><Icon name="trash" size={14} /></button></div></div>))}</React.Fragment>))}
-          {!searching && tab === 'global' && glob.presets && glob.clips && !globals.length && <div className="am-empty">Nothing saved to Global yet.<br />Right-click a node (or a selection of nodes) and choose “Save to Global”.</div>}
-          {searching && found.length > 0 && <div className="am-sub">On the canvas</div>}
-          {found.map((n) => { const i = list.findIndex((x) => x.n === n); return (
-            <button key={n.id} className={`am-item ${i === active ? 'active' : ''}`} style={{ '--c': '#8a92a6' }} onMouseEnter={() => setActive(i)} onClick={() => run(list[i])}>
-              <span className="am-ico"><Icon name={isAttachment(n) ? ATTACH_ICON[n.type] : n.type === 'transition' ? 'swap' : isTerminal(n) ? (n.type === 'start' ? 'play' : 'stop') : 'play'} size={16} /></span>
-              <span className="am-txt"><b>{nodeTitle(n)}</b><small>{isAttachment(n) ? ATTACH_LABEL[n.type] : n.type}{n.data?.text ? ` · ${n.data.text.slice(0, 40)}` : ''}</small></span><em>go to</em></button>); })}
-          {searching && !list.length && <div className="am-empty">Nothing matches “{q}”.</div>}
-        </div>
+      <div className="nl-main">
+        <div className="nl-rail" role="tablist" aria-label="Sections" ref={rail}><span className="nl-pill" ref={pill} />
+          {SECTIONS.map((x) => { const n = sectionCount(x.id); const on = !searching && tab === x.id; return (<button key={x.id} role="tab" aria-selected={on} aria-label={x.label} title={x.label} className={`${on ? 'on' : ''} ${searching && !n ? 'none' : ''}`} style={{ '--c': x.color }} onClick={(e) => { goTab(x.id); if (e.detail) input.current?.focus(); }}><Icon name={x.icon} size={18} /><span className="nl-rlabel">{x.label}</span><em>{n}</em></button>); })}</div>
+        <div className="nl-body" ref={body} onPointerMove={light} onPointerLeave={unlight}><div className="nl-stage" ref={stage} style={{ '--dir': dir }}>
+          <span className="nl-glide" ref={glide} />
+          <React.Fragment key={searching ? 'search' : tab}>
+            {!searching && <div className="nl-head"><h3>{cur.label}</h3><p>{cur.hint}</p></div>}
+            {!searching && tab === 'global' && <button className="nl-import" onClick={() => { close(); onManagePresets?.(); }}><Icon name="download" size={15} /> Manage Global nodes · import a .json / .zip…</button>}
+            {items.length > 0 && <div className="nl-grid">{items.map((t) => row(t, list.findIndex((x) => x.t === t)))}</div>}
+            {groups.map((g) => (<React.Fragment key={g}><div className="nl-group">{g}</div><div className="nl-grid">{globals.filter((x) => x.group === g).map((x) => (<div className="nl-cell" key={g + x.g}>{row(x.t, list.findIndex((y) => y.t === x.t), 'saved')}
+              <div className="nl-acts">
+                {x.kind === 'preset' && <button className="nl-ic" title="Share as a .json / .zip file" onClick={() => manage.share(x)}><Icon name="upload" size={14} /></button>}
+                <button className="nl-ic" title="Rename" onClick={() => manage.rename(x)}><Icon name="edit" size={14} /></button>
+                <button className="nl-ic danger" title="Delete from Global" onClick={() => manage.del(x)}><Icon name="trash" size={14} /></button></div></div>))}</div></React.Fragment>))}
+            {!searching && tab === 'global' && glob.presets && glob.clips && !globals.length && <div className="nl-empty"><b>Nothing saved to Global yet</b>Right-click a node (or a selection of nodes) and choose “Save to Global”.</div>}
+            {searching && found.length > 0 && <><div className="nl-group">On the canvas</div><div className="nl-grid">{found.map((n) => card(list.findIndex((x) => x.n === n), n.id, { c: '#a3a3ad', icon: nodeIcon(n), title: nodeTitle(n), sub: `${nodeKind(n)}${n.data?.text ? ` · ${n.data.text.slice(0, 40)}` : ''}` }))}</div></>}
+            {searching && !list.length && <div className="nl-empty"><b>Nothing matches “{q}”</b>Try a shorter word, or pick a section on the left.</div>}
+          </React.Fragment>
+        </div></div>
       </div>
-      <div className="am-foot">
-        <span className="am-sel">{searching ? (selectedLabel ? `Sub-nodes are added to “${selectedLabel}”` : 'Sub-nodes need a selected node') : tab === 'annotation' ? 'Pick a tool, then draw on the canvas (Esc to finish)' : tab === 'global' ? 'Click a saved node to add it to this project' : tab === 'attach' ? (selectedLabel ? `Added as a sub-node of “${selectedLabel}”` : 'Select a node first: sub-nodes belong to a node') : tab === 'timeline' ? (selectedLabel ? `Inserted after “${selectedLabel}”` : 'Select a node to insert after it') : tab === 'mcp' ? 'Placed freely on the canvas · an MCP Tool attaches to a selected MCP Server' : 'Placed freely on the canvas, outside the timeline'}</span>
+      {spot && <div className="nl-spot">
+        <div className="nl-wired" aria-hidden="true">{['in', 'out'].filter((w) => spot.wires.includes(w)).map((w) => <React.Fragment key={w}><span className={`nl-wire ${w}`} /><span className={`nl-port ${w}`} /></React.Fragment>)}<span className="nl-tile" key={spot.title}><Icon name={spot.icon} size={27} /></span></div>
+        <div className="nl-info" key={`t-${spot.title}`}><b>{spot.title}</b><p>{spot.text}</p></div></div>}
+      <div className="nl-foot">
+        <span>{searching ? (selectedLabel ? `Sub-nodes are added to “${selectedLabel}”` : 'Sub-nodes need a selected node') : tab === 'annotation' ? 'Pick a tool, then draw on the canvas (Esc to finish)' : tab === 'global' ? 'Click a saved node to add it to this project' : tab === 'attach' ? (selectedLabel ? `Added as a sub-node of “${selectedLabel}”` : 'Select a node first: sub-nodes belong to a node') : tab === 'timeline' ? (selectedLabel ? `Inserted after “${selectedLabel}”` : 'Select a node to insert after it') : tab === 'mcp' ? 'Placed freely on the canvas · an MCP Tool attaches to a selected MCP Server' : 'Placed freely on the canvas, outside the timeline'}</span>
+        <span className="nl-keys"><span><kbd>↵</kbd>{now?.kind === 'node' ? 'go to it' : 'add'}</span><span><kbd>↑</kbd><kbd>↓</kbd>move</span><span><kbd>PgUp</kbd><kbd>PgDn</kbd>section</span><span>or drag onto the canvas</span></span>
       </div>
     </div>, document.body)}
   </div>);

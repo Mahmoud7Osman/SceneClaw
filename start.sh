@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Start SceneClaw: backend (127.0.0.1:9899, internal) + frontend = the editor (default 127.0.0.1:9898). Ctrl+C stops both.
-#   ./start.sh            install missing dependencies, start both quietly: a startup banner, then the address to open
-#   ./start.sh --debug    the same, but stream the backend and frontend output live ([backend] / [frontend] lines)
+#   ./start.sh            install missing dependencies, build the frontend if it changed (the fast, finished version), start both quietly
+#   ./start.sh --debug    for working on the code: the frontend in development mode (slower, but an edit shows in the open page at once),
+#                         and the backend and frontend output live ([backend] / [frontend] lines)
 #   ./start.sh restart    stop whatever is already running first, then start (interrupts running renders!)
 #   ./start.sh stop       stop both and exit
-#   ./start.sh --allow-all-origins   let ANY host name / origin / client use the editor's API (also SCENECLAW_ALLOW_ALL_ORIGINS=1). There is NO login: only on a trusted network.
+#   ./start.sh password   set or change the password of the editor and the web interfaces (--remove takes it away); works while SceneClaw runs
+#   ./start.sh --allow-all-origins   let ANY host name / origin / client use the editor (also SCENECLAW_ALLOW_ALL_ORIGINS=1). It needs a password then: set one first.
 #   ./start.sh --host 0.0.0.0 --port 8080    where the editor listens (a flag wins over SCENECLAW_HOST / SCENECLAW_PORT, set in the
 #                         environment or in .env; defaults 127.0.0.1 and 9898). The internal API stays on 127.0.0.1:9899.
 # Quiet mode still writes everything to <data>/logs/backend.out and frontend.out (shown automatically if the start fails).
@@ -12,12 +14,13 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_URL="https://www.github.com/Mahmoud7Osman/SceneClawStudio"
 
-DEBUG=0; CMD=""; FHOST=""; FPORT=""; FALL=""
-usage() { echo "usage: ./start.sh [--debug] [--host <address>] [--port <number>] [--allow-all-origins] [stop | restart]   (or SCENECLAW_HOST / SCENECLAW_PORT in the environment or .env)"; }
+DEBUG=0; CMD=""; FHOST=""; FPORT=""; FALL=""; PWARG=""
+usage() { echo "usage: ./start.sh [--debug] [--host <address>] [--port <number>] [--allow-all-origins] [stop | restart | password [--remove]]   (or SCENECLAW_HOST / SCENECLAW_PORT in the environment or .env)"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --debug|-d) DEBUG=1 ;;
-    stop|restart) CMD="$1" ;;
+    stop|restart|password) CMD="$1" ;;
+    --remove) PWARG="--remove" ;;
     --host) [ $# -ge 2 ] || { echo "--host needs an address"; usage; exit 2; }; FHOST="$2"; shift ;;
     --host=*) FHOST="${1#*=}" ;;
     --port|-p) [ $# -ge 2 ] || { echo "--port needs a number"; usage; exit 2; }; FPORT="$2"; shift ;;
@@ -42,10 +45,10 @@ EDITOR_URL="http://$SHOWHOST:$ED_PORT"
 ALLOW_ALL="${FALL:-${SCENECLAW_ALLOW_ALL_ORIGINS:-$(envfile SCENECLAW_ALLOW_ALL_ORIGINS)}}"
 case "$ALLOW_ALL" in 1|true|yes|on|TRUE|YES|ON) export SCENECLAW_ALLOW_ALL_ORIGINS=1 ;; *) unset SCENECLAW_ALLOW_ALL_ORIGINS; ALLOW_ALL= ;; esac
 export VITE_HOST="$ED_HOST" FRONTEND_PORT="$ED_PORT" # read by the frontend server and the backend (webhook / page links)
-# Settings from .env (the same file Docker reads with --env-file) that the backend and the agents need: Claude's key / token, the Fish Audio key, and two
+# Settings from .env (the same file Docker reads with --env-file) that the backend and the agents need: the editor's password, Claude's key / token, the Fish Audio key, and two
 # optional tunables. A variable already set in the environment wins; an empty line (KEY=) is ignored, so it never reaches Claude as an invalid empty key.
 # Not VOICEBOX_URL / VOICEBOX_CLIENT_ID: the example address there (host.docker.internal) only works inside Docker.
-for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN FISH_API_KEY TRANSCRIBE_LANGUAGE SCENECLAW_LOG_PROMPTS; do
+for v in SCENECLAW_PASSWORD ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN FISH_API_KEY TRANSCRIBE_LANGUAGE SCENECLAW_LOG_PROMPTS; do
   [ -n "${!v:-}" ] && continue
   val="$(envfile "$v")"; [ -n "$val" ] && export "$v=$val"
 done
@@ -71,6 +74,7 @@ upf() { curl -s -o /dev/null "http://$PROBEHOST:$ED_PORT"; }   # the editor
 case "$CMD" in
   stop) stop; exit 0 ;;
   restart) stop ;;
+  password) SCENECLAW_HOME="$DATA" exec node "$ROOT/backend/src/password.js" $PWARG ;;
 esac
 
 . "$ROOT/scripts/banner.sh"   # colours, symbols, banner(), support_note(): shared with the Docker entrypoint
@@ -79,7 +83,9 @@ SPIN=0; [ -t 1 ] && [ "$DEBUG" = 0 ] && SPIN=1
 step() { [ "$DEBUG" = 1 ] || printf '   %s%s%s %s\n' "$C2" "$ARROW" "$RST" "$1"; }
 
 banner
-[ -n "${ALLOW_ALL:-}" ] && [ "$CMD" != stop ] && printf '   %s!%s %sAll origins are allowed%s: anyone who can reach the editor port can use the editor API (no login).\n\n' "$RED" "$RST" "$BOLD" "$RST"
+[ -n "${ALLOW_ALL:-}" ] && [ "$CMD" != stop ] && printf '   %s!%s %sAll origins are allowed%s: anyone who can reach the editor port and knows the password can use the editor.\n' "$RED" "$RST" "$BOLD" "$RST"
+[ -n "${ALLOW_ALL:-}" ] && [ -z "${SCENECLAW_PASSWORD:-}" ] && [ ! -f "$DATA/auth.json" ] && printf '   %s!%s No password is set, so nobody is let in. Set one:  %s./start.sh password%s\n' "$RED" "$RST" "$BOLD" "$RST"
+[ -n "${ALLOW_ALL:-}" ] && echo
 
 if up 9899 || upf; then
   echo "Already running (backend :9899 / editor :$ED_PORT). Use './start.sh restart' to restart, or './start.sh stop'."
@@ -137,16 +143,36 @@ if [ ! -f "$DATA/tools/3d-asset-server/dist/cli.js" ]; then
   else step "Installing the 3D asset server (first run only)…"; SCENECLAW_HOME="$DATA" "$ROOT/scripts/install-asset-server.sh" > "$LOGDIR/setup.out" 2>&1 || echo "   ${RED}!${RST} could not install 3d-asset-server: the ThreeD agent will only use your GLB pack (details: $LOGDIR/setup.out)"; fi
 fi
 
+# The frontend people use is the finished build (frontend/dist): much lighter in the browser than development mode, which --debug starts instead. It is built
+# again only when something it is made of changed (an edit, a git pull); the checksum of the last build is kept inside it. The new build replaces the old one
+# only when it is complete. If it fails, SceneClaw still starts, in development mode.
+FRONT_DEV="$DEBUG"
+build_front() {
+  local dir="$ROOT/frontend" tmp="$ROOT/frontend/node_modules/.sceneclaw-build" sum
+  sum="$(cd "$dir" && { find src public -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum; cksum index.html vite.config.js hook-proxy.js package-lock.json ../core/package-lock.json; } 2>/dev/null | cksum)"
+  [ -f "$dir/dist/index.html" ] && [ "$(cat "$dir/dist/.sceneclaw-build" 2>/dev/null)" = "$sum" ] && return 0
+  step "Building the editor (first run and after changes)…"
+  rm -rf "$tmp"
+  (cd "$dir" && ./node_modules/.bin/vite build --outDir "$tmp" --emptyOutDir) > "$LOGDIR/build.out" 2>&1 && [ -f "$tmp/index.html" ] || { rm -rf "$tmp"; return 1; }
+  printf '%s\n' "$sum" > "$tmp/.sceneclaw-build"
+  rm -rf "$dir/dist" && mv "$tmp" "$dir/dist"
+}
+if [ "$FRONT_DEV" = 0 ] && ! build_front; then
+  FRONT_DEV=1
+  printf '   %s!%s The editor could not be built, so it starts in the slower development mode (details: %s).\n' "$RED" "$RST" "$LOGDIR/build.out"
+fi
+front() { cd "$ROOT/frontend" || exit 1; if [ "$FRONT_DEV" = 1 ]; then exec npm run dev; else exec "$ROOT/frontend/node_modules/.bin/vite" preview; fi; }
+
 if [ "$DEBUG" = 1 ]; then cleanup() { trap - INT TERM EXIT; echo; echo "stopping…"; kill "$BACK" "$FRONT" 2>/dev/null; wait 2>/dev/null; }
 else cleanup() { trap - INT TERM EXIT; printf '\r\033[K\n   %sStopping SceneClaw…%s\n' "$DIM" "$RST"; kill "$BACK" "$FRONT" 2>/dev/null; wait 2>/dev/null; printf '   %sBye!%s\n\n' "$DIM" "$RST"; }; fi
 trap cleanup INT TERM EXIT
 
 if [ "$DEBUG" = 1 ]; then
   (cd "$ROOT/backend"  && exec npm start)   > >(tee "$LOGDIR/backend.out"  | sed 's/^/[backend]  /') 2>&1 & BACK=$!
-  (cd "$ROOT/frontend" && exec npm run dev) > >(tee "$LOGDIR/frontend.out" | sed 's/^/[frontend] /') 2>&1 & FRONT=$!
+  (front) > >(tee "$LOGDIR/frontend.out" | sed 's/^/[frontend] /') 2>&1 & FRONT=$!
 else
   (cd "$ROOT/backend"  && exec npm start)   > "$LOGDIR/backend.out"  2>&1 & BACK=$!
-  (cd "$ROOT/frontend" && exec npm run dev) > "$LOGDIR/frontend.out" 2>&1 & FRONT=$!
+  (front) > "$LOGDIR/frontend.out" 2>&1 & FRONT=$!
 fi
 
 # wait until both answer (up to 20 s); a spinner shows in quiet mode
@@ -173,10 +199,10 @@ if [ "$DEBUG" = 1 ]; then
   echo "  Ctrl+C to stop."
 else
   if [ "$ok" = 1 ]; then
-    printf '   %s%s%s %sSceneClaw Studio is running%s\n\n' "$GRN" "$OKM" "$RST" "$BOLD" "$RST"
+    printf '   %s%s%s %sSceneClaw is running%s\n\n' "$GRN" "$OKM" "$RST" "$BOLD" "$RST"
     printf '     %sEditor%s    %s%s%s\n' "$DIM" "$RST" "$LINK" "$EDITOR_URL" "$RST"
     printf '     %sLogs%s      %s%s%s\n' "$DIM" "$RST" "$DIM" "$LOGDIR" "$RST"
-    printf '     %sOutput%s    run %s./start.sh --debug%s to see the backend / frontend output\n\n' "$DIM" "$RST" "$BOLD" "$RST"
+    printf '     %sOutput%s    run %s./start.sh --debug%s for development mode and the live output\n\n' "$DIM" "$RST" "$BOLD" "$RST"
     support_note
     printf '   %sCtrl+C to stop.%s\n' "$DIM" "$RST"
   else

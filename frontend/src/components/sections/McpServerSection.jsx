@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { toast } from '../../lib/notify.jsx';
 import { copyText } from '../../lib/links.js';
+import { ask } from '../../lib/ask.jsx';
 
 const pretty = (o) => JSON.stringify(o, null, 2);
 function CopyBtn({ text, label = 'Copy' }) {
@@ -42,7 +43,7 @@ export default function McpServerSection({ project, node, update, selectNode }) 
       <div className="whx-h">Authentication</div>
       <div className="whx-token"><code className="grow ellipsis">{doc ? (show ? doc.token : '•'.repeat(32)) : '…'}</code>
         <button className="mini" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>{doc && <CopyBtn text={doc.token} />}
-        <button className="mini" title="Invalidates the old token" onClick={async () => { if (confirm('Generate a new token? Clients using the old one stop working.')) { try { await api.mcpToken(project.id, node.id); load(); } catch (e) { toast('Could not make a new token', e.message, 'error'); } } }}>New</button></div>
+        <button className="mini" title="Invalidates the old token" onClick={async () => { if (await ask('Make a new token?', { text: 'Clients that use the old one stop working.', ok: 'Make a new token', danger: true })) { try { await api.mcpToken(project.id, node.id); load(); } catch (e) { toast('Could not make a new token', e.message, 'error'); } } }}>New</button></div>
       <label><span>Instructions for the AI <span className="muted">(sent when a client connects)</span></span><textarea rows={2} value={d.instructions || ''} placeholder="e.g. This project makes product videos. Render only after the preview looks right." onChange={(e) => update({ instructions: e.target.value })} /></label>
       {cfg && <><div className="whx-h">Listener</div>
         <div className="whx-listen"><input value={cfg.host} onChange={(e) => setCfg({ ...cfg, host: e.target.value })} title="127.0.0.1 = this computer only" /><input type="number" value={cfg.port} onChange={(e) => setCfg({ ...cfg, port: e.target.value })} /><button className="mini" onClick={saveCfg}>Apply</button></div>

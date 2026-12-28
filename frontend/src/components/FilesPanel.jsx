@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import './files-explorer.css';
 import Icon from './Icon.jsx';
 import { createPortal } from 'react-dom';
@@ -6,14 +6,19 @@ import { api, runsApi, uploadWithProgress, mediaUrl } from '../lib/api.js';
 import { bumpFiles } from '../lib/hooks.js';
 import { groupFiles, routeFile, isImage, isAudio, isVideo, kindOfFile, moveTargets, ICON } from '../lib/fileGroups.js';
 import { refsTo } from '../lib/mediaRefs.js';
+import { nodeTitle } from '../lib/graph.js';
 import TranscriptBrowser from './TranscriptBrowser.jsx';
 import { MdModal } from './Markdown.jsx';
 import MediaPreview from './MediaPreview.jsx';
+import VideoThumb from './VideoThumb.jsx';
+import { TONE } from '../lib/nodeTone.js';
+import { putOver } from '../lib/glide.js';
 import GlbInspector from './GlbInspector.jsx';
 import PresentationViewer, { isDeck } from './PresentationViewer.jsx';
 import { toast } from '../lib/notify.jsx';
 import ImportFromProject from './ImportFromProject.jsx';
 import { useEscLayer } from './Modal.jsx';
+import { ask } from '../lib/ask.jsx';
 
 const KINDS = [
   { id: 'videos', label: 'Media', icon: 'media', hint: 'Video or audio sources' },
@@ -23,6 +28,9 @@ const KINDS = [
   { id: 'assets', label: 'Assets', icon: 'box', hint: 'Logos, audio, images, 3D for this project' },
   { id: 'global', label: 'Global', icon: 'globe', hint: 'Shared by every project' },
 ];
+// colours: a category has the colour of the node that takes its files, a file the colour of what it is
+const CAT_C = { videos: TONE.media.c, transcripts: TONE.transcript.c, examples: TONE.examples.c, skills: TONE.skill.c, assets: TONE.assets.c, global: '#a78bfa' };
+const FILE_C = { video: TONE.media.c, audio: TONE.music.c, image: TONE.examples.c, model: '#2dd4bf', font: '#60a5fa', deck: TONE.assets.c, doc: TONE.skill.c, skill: TONE.skill.c, words: TONE.transcript.c, subs: TONE.transcript.c, remotion: '#38bdf8', other: '#a3a3ad' }; const DIR_C = '#f5c451';
 const HELP = {
   videos: 'Source media: video (mp4, mov, webm…) or audio-only (mp3, wav, m4a…). Run a tool (e.g. transcribe) on a file to create its transcript.',
   transcripts: '.srt / .vtt / .json give exact timing; .txt is mapped approximately. “.words.srt” has one cue, and so a time, for every word.',
@@ -42,10 +50,10 @@ const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensiti
 const store = { get: () => { try { return JSON.parse(localStorage.getItem('sf.files.closed') || '{}'); } catch { return {}; } }, set: (v) => { try { localStorage.setItem('sf.files.closed', JSON.stringify(v)); } catch { /* private mode */ } } };
 
 // Files tab: "+ Files" (browse, or drop anywhere), a compact category row, and tidy collapsible groups.
-export default function FilesPanel({ projectId, nodes = [], runs, openRun, appendNodes, onAddClip, onAddPreset, onRenamed, onMoved, onRelocated, incoming }) {
+export default function FilesPanel({ projectId, nodes = [], runs, openRun, appendNodes, onAddClip, onAddPreset, onRenamed, onMoved, onRelocated, incoming, onClose }) {
   const [kind, setKind] = useState('videos'); const [files, setFiles] = useState([]); const [counts, setCounts] = useState({});
   const [uploads, setUploads] = useState({}); const [err, setErr] = useState(''); const [drag, setDrag] = useState(false); const [browse, setBrowse] = useState(null); const [mdView, setMdView] = useState(null); const [glb, setGlb] = useState(null); const [pv, setPv] = useState(null); const [deckView, setDeckView] = useState(null);
-  const [closed, setClosed] = useState(store.get); const [help, setHelp] = useState(false);
+  const [closed, setClosed] = useState(store.get);
   const [q, setQ] = useState(''); const [sel, setSel] = useState(null); const [sort, setSort] = useState({ key: 'name', dir: 1 });
   const [view, setViewRaw] = useState(() => { try { return localStorage.getItem('sf.files.view') || 'list'; } catch { return 'list'; } });
   const setView = (v) => { setViewRaw(v); try { localStorage.setItem('sf.files.view', v); } catch { /* private mode */ } };
@@ -96,10 +104,10 @@ export default function FilesPanel({ projectId, nodes = [], runs, openRun, appen
   const choose = (k) => { pickFor.current = k; picker.current?.click(); };
   useEffect(() => { if (incoming?.files?.length) upload(incoming.files, null); }, [incoming?.n]); // files dropped on the "+ Files" button while the panel was closed
 
-  const remove = async (f) => { if (!confirm(`Delete ${f.name}? This cannot be undone.`)) return; try { await api.remove(scopeOf(kind), sub(kind), f.name); } catch (e) { setErr(e.message); } refresh(); bumpFiles(); };
+  const remove = async (f) => { if (!(await ask(`Delete “${baseOf(f.name)}”?`, { text: 'This cannot be undone.', ok: 'Delete', danger: true }))) return; try { await api.remove(scopeOf(kind), sub(kind), f.name); } catch (e) { setErr(e.message); } refresh(); bumpFiles(); };
 
   // ---- folders ----
-  const title = (n) => n.data?.title || n.data?.name || n.type;
+  const title = (n) => n.data?.title || n.data?.name || nodeTitle(n) || n.type;
   const inside = (d) => files.filter((f) => f.name.startsWith(`${d}/`));
   const makeDir = async () => {
     const name = (newDir || '').trim(); if (!name) { setNewDir(null); return; }
@@ -115,9 +123,9 @@ export default function FilesPanel({ projectId, nodes = [], runs, openRun, appen
   const saveDirName = async () => { const r = rnDir; if (!r) return; const v = r.value.trim(); if (!v || v === baseOf(r.path)) { setRnDir(null); return; } if (await relocate(r.path, [parentOf(r.path), v].filter(Boolean).join('/'))) setRnDir(null); };
   const removeDir = async (d) => {
     const list = inside(d); const used = [...new Set(list.flatMap((f) => { const r = refsTo(nodes, kind, f.name); return [...r.linked, ...r.direct].map(title); }))];
-    const msg = `Delete the folder “${baseOf(d)}”${list.length ? ` and the ${list.length} file${list.length === 1 ? '' : 's'} in it` : ''}? This cannot be undone.`
+    const msg = `${list.length ? `The ${list.length === 1 ? 'file' : `${list.length} files`} in it ${list.length === 1 ? 'is' : 'are'} deleted too. ` : ''}This cannot be undone.`
       + (used.length ? `\n\nUsed by ${used.slice(0, 4).join(', ')}${used.length > 4 ? '…' : ''}: those nodes will lose their files.` : '') + (kind === 'global' && list.length ? '\n\nGlobal files are shared: other projects that use them lose them too.' : '');
-    if (!confirm(msg)) return;
+    if (!(await ask(`Delete the folder “${baseOf(d)}”?`, { text: msg, ok: 'Delete', danger: true }))) return;
     try { await api.removeFolder(scopeOf(kind), sub(kind), d); if (cwd === d || cwd.startsWith(`${d}/`)) setCwd(parentOf(d)); } catch (e) { setErr(e.message); }
     refresh(); bumpFiles();
   };
@@ -136,10 +144,10 @@ export default function FilesPanel({ projectId, nodes = [], runs, openRun, appen
   const catLabel = (id) => KINDS.find((k) => k.id === id)?.label || id;
   const doMove = async (name, from, to) => {
     setMv(null); setErr('');
-    const { linked, direct } = refsTo(nodes, from, name); const title = (n) => n.data?.title || n.data?.name || n.type;
+    const { linked, direct } = refsTo(nodes, from, name); const title = (n) => n.data?.title || n.data?.name || nodeTitle(n) || n.type;
     if (linked.length || direct.length) {
-      const msg = `${name} is used by ${[...linked, ...direct].map(title).slice(0, 4).join(', ')}${linked.length + direct.length > 4 ? '…' : ''}.\n` + (direct.length ? `${direct.length > 1 ? 'Nodes' : 'The node'} holding it directly (${direct.map(title).join(', ')}) will lose the file. ` : '') + (linked.length ? 'Other links will follow the file to its new category. ' : '') + '\nMove it anyway?';
-      if (!confirm(msg)) return;
+      const msg = `${name} is used by ${[...linked, ...direct].map(title).slice(0, 4).join(', ')}${linked.length + direct.length > 4 ? '…' : ''}.\n` + (direct.length ? `${direct.length > 1 ? 'Nodes' : 'The node'} holding it directly (${direct.map(title).join(', ')}) will lose the file. ` : '') + (linked.length ? 'Other links will follow the file to its new category. ' : '') ;
+      if (!(await ask(`Move “${baseOf(name)}” to ${catLabel(to)}?`, { text: msg, ok: 'Move it' }))) return;
     }
     try { await api.moveFile(projectId, { kind: from, name, to }); onMoved?.({ from, to, name }); setSel(null); refresh(); bumpFiles(); }
     catch (e) { setErr(e.message); }
@@ -175,89 +183,125 @@ export default function FilesPanel({ projectId, nodes = [], runs, openRun, appen
   const toggle = (id, n) => { const next = { ...closed, [`${kind}.${id}`]: !isClosed(id, n) }; setClosed(next); store.set(next); };
   const isClosed = (id, n) => { const v = closed[`${kind}.${id}`]; return v === undefined ? (n ?? 0) > 8 : v; }; // big groups start collapsed
 
-  const row = (f, g) => {
+  const colorOf = (f, gid) => FILE_C[gid && gid !== 'other' ? gid : kindOfFile(f.name)] || FILE_C.other;
+  // what opening a file does (double click, its name, the first button); null = nothing to open
+  const urlOf = (n) => mediaUrl(projectId, kind === 'global' ? `global/${n}` : `${kind}/${n}`);
+  const opener = (f) => {
+    const n = f.name; if (kind === 'transcripts') return { label: 'Browse', icon: 'eye', title: 'Browse cues and create nodes', run: () => setBrowse(n) };
+    if ((kind === 'skills' || kind === 'global') && /\.md$/i.test(n)) return { label: 'Read', icon: 'eye', title: 'Read this file', run: () => setMdView(n) };
+    if ((kind === 'assets' || kind === 'global') && isGlb(n)) return { label: 'Inspect', icon: 'cube', title: 'Inspect this 3D model', run: () => setGlb(n) };
+    if (kind === 'skills') return null;
+    const pt = pvType(n); if (pt) return { label: pt === 'image' ? 'View' : 'Preview', icon: pt === 'image' ? 'eye' : 'play', title: pt === 'image' ? 'View' : 'Play', run: () => setPv({ name: n, type: pt, url: urlOf(n) }) };
+    return isDeck(n) ? { label: 'View', icon: 'eye', title: 'View the slides and speaker notes', run: () => setDeckView(n) } : null;
+  };
+  const acts = (f) => { const o = opener(f); return (<>{o && <button className="mini fe-go" title={o.title} onClick={o.run}><Icon name={o.icon} size={13} /><span> {o.label}</span></button>}
+    {kind === 'videos' && <button className="mini ghost" title="Rename (and keep the transcript's name in sync)" onClick={() => startRename(f)}><Icon name="edit" size={13} /></button>}
+    <button className={`mini ghost ${mv?.name === f.name ? 'on' : ''}`} title="Move to another category" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => openMove(e, f)}><Icon name="swap" size={13} /></button>
+    <button className="mini ghost danger" title="Delete" onClick={() => remove(f)}><Icon name="trash" size={13} /></button></>); };
+  const dirActs = (d) => (<><button className="mini fe-go" title="Open" onClick={(e) => { e.stopPropagation(); setCwd(d); }}><Icon name="folder" size={13} /><span> Open</span></button>
+    <button className="mini ghost" title="Rename folder" onClick={(e) => { e.stopPropagation(); setRnDir({ path: d, value: baseOf(d) }); }}><Icon name="edit" size={13} /></button>
+    <button className={`mini ghost ${mv?.name === d ? 'on' : ''}`} title="Move into another folder" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => openMove(e, { name: d }, true)}><Icon name="swap" size={13} /></button>
+    <button className="mini ghost danger" title="Delete folder" onClick={(e) => { e.stopPropagation(); removeDir(d); }}><Icon name="trash" size={13} /></button></>);
+  const thumbOf = (f, gid, scrub) => (isImage(f.name) ? <img className="fx-thumb" loading="lazy" alt="" src={urlOf(f.name)} />
+    : <span className="fx-ico">{isVideo(f.name) ? <VideoThumb src={urlOf(f.name)} version={f.mtime} scrub={scrub} /> : <Icon name={ICON[gid] || ICON[kindOfFile(f.name)]} size={20} />}</span>);
+
+  const row = (f, g, i) => {
     const editing = rn?.name === f.name && kind === 'videos';
-    const thumb = isImage(f.name) ? <img className="fx-thumb" loading="lazy" alt="" src={mediaUrl(projectId, kind === 'global' ? `global/${f.name}` : `${kind}/${f.name}`)} /> : <span className="fx-ico"><Icon name={ICON[g.id] || ICON[kindOfFile(f.name)]} size={20} /></span>;
     if (editing) return (<li key={f.name} className="fx-row editing">
       <div className="fx-edit">
         <div className="row"><input autoFocus className="grow" value={rn.value} maxLength={120} onChange={(e) => setRn({ ...rn, value: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRn(null); }} /><span className="muted small">{extOf(f.name)}</span></div>
         <label className="check" title="Keeps media and transcript named identically apart from the extension"><input type="checkbox" checked={rn.withTr && rn.twins.length > 0} disabled={!rn.twins.length} onChange={(e) => setRn({ ...rn, withTr: e.target.checked })} /> Rename corresponding transcript{rn.twins.length ? ` (${rn.twins.join(', ')})` : ' — none found'}</label>
         <div className="row"><button className="primary mini" disabled={rn.busy || !rn.value.trim() || rn.value.trim() + extOf(f.name) === baseOf(f.name)} onClick={saveRename}>{rn.busy ? 'Renaming…' : 'Rename'}</button><button className="mini ghost" onClick={() => setRn(null)}>Cancel</button></div>
       </div></li>);
-    const pt = kind !== 'transcripts' && kind !== 'skills' ? pvType(f.name) : null; const preview = () => setPv({ name: f.name, type: pt, url: mediaUrl(projectId, kind === 'global' ? `global/${f.name}` : `${kind}/${f.name}`) });
-    const viewDeck = () => setDeckView(f.name); const deck = kind !== 'transcripts' && kind !== 'skills' && isDeck(f.name);
-    const open = () => { if (pt) preview(); else if (deck) viewDeck(); else if ((kind === 'assets' || kind === 'global') && isGlb(f.name)) setGlb(f.name); else if (kind === 'transcripts') setBrowse(f.name); else if ((kind === 'skills' || kind === 'global') && /\.md$/i.test(f.name)) setMdView(f.name); };
-    return (<li key={f.name} className={`fx-row fe-row ${sel === f.name ? 'sel' : ''} ${dragFile === f.name ? 'dragging' : ''}`} onClick={() => setSel(f.name)} onDoubleClick={open} draggable onDragStart={(e) => { e.dataTransfer.setData('application/x-sf-file', JSON.stringify({ name: f.name, from: kind })); e.dataTransfer.setData('Text', baseOf(f.name)); e.dataTransfer.effectAllowed = 'move'; setDragFile(f.name); }} onDragEnd={() => { setDragFile(null); setDropOn(null); }}>{thumb}
-      {kind === 'transcripts' ? <a className="fname" title="Browse cues and create nodes" onClick={() => setBrowse(f.name)}>{label(f.name)}</a> : (kind === 'skills' || kind === 'global') && /\.md$/i.test(f.name) ? <a className="fname" title="Read this file" onClick={() => setMdView(f.name)}>{label(f.name)}</a> : (kind === 'assets' || kind === 'global') && isGlb(f.name) ? <a className="fname" title="Inspect this 3D model" onClick={() => setGlb(f.name)}>{label(f.name)}</a> : pt ? <a className="fname" title="Preview" onClick={preview}>{label(f.name)}</a> : deck ? <a className="fname" title="View the slides" onClick={viewDeck}>{label(f.name)}</a> : <span className="fname" title={f.name}>{label(f.name)}</span>}
+    const o = opener(f);
+    return (<li key={f.name} style={{ '--c': colorOf(f, g.id), '--i': i }} className={`fx-row fe-row ${sel === f.name ? 'sel' : ''} ${dragFile === f.name ? 'dragging' : ''}`} onClick={() => setSel(f.name)} onDoubleClick={() => o?.run()} draggable onDragStart={(e) => { e.dataTransfer.setData('application/x-sf-file', JSON.stringify({ name: f.name, from: kind })); e.dataTransfer.setData('Text', baseOf(f.name)); e.dataTransfer.effectAllowed = 'move'; setDragFile(f.name); }} onDragEnd={() => { setDragFile(null); setDropOn(null); }}>{thumbOf(f, g.id, view === 'grid')}
+      {o ? <a className="fname" title={`${o.title}: ${f.name}`} onClick={o.run}>{label(f.name)}</a> : <span className="fname" title={f.name}>{label(f.name)}</span>}
       <span className="fe-col fe-type">{typeOf(f)}</span><span className="fe-col fe-size">{size(f.size)}</span><span className="fe-col fe-when">{when(f.mtime)}</span>
-      <span className="fe-actions">{pt && <button className="mini" title={pt === 'image' ? 'View' : 'Play'} onClick={preview}><Icon name={pt === 'image' ? 'eye' : 'play'} size={13} /> {pt === 'image' ? 'View' : 'Preview'}</button>}{isGlb(f.name) && (kind === 'assets' || kind === 'global') && <button className="mini" title="Inspect this 3D model" onClick={() => setGlb(f.name)}><Icon name="cube" size={13} /> Inspect</button>}{deck && <button className="mini" title="View the slides and speaker notes" onClick={viewDeck}><Icon name="eye" size={13} /> View</button>}
-      {kind === 'videos' && <button className="mini ghost" title="Rename (and keep the transcript's name in sync)" onClick={() => startRename(f)}><Icon name="edit" /></button>}
-      <button className={`mini ghost ${mv?.name === f.name ? 'on' : ''}`} title="Move to another category" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => openMove(e, f)}><Icon name="swap" size={13} /></button>
-      <button className="mini ghost" title="Delete" onClick={() => remove(f)}><Icon name="x" /></button></span></li>);
+      <span className="fe-actions">{acts(f)}</span></li>);
   };
 
-  const folderRow = (d) => {
+  const folderRow = (d, i) => {
     const n = inside(d).length; const editing = rnDir?.path === d;
-    return (<li key={`d:${d}`} className={`fx-row fe-row fe-folder ${sel === `d:${d}` ? 'sel' : ''} ${dropDir === d ? 'drop' : ''} ${dragFile === `d:${d}` ? 'dragging' : ''}`} onClick={() => setSel(`d:${d}`)} onDoubleClick={() => !editing && setCwd(d)}
+    return (<li key={`d:${d}`} style={{ '--c': DIR_C, '--i': i }} className={`fx-row fe-row fe-folder ${sel === `d:${d}` ? 'sel' : ''} ${dropDir === d ? 'drop' : ''} ${dragFile === `d:${d}` ? 'dragging' : ''}`} onClick={() => setSel(`d:${d}`)} onDoubleClick={() => !editing && setCwd(d)}
       draggable={!editing} onDragStart={(e) => { e.dataTransfer.setData('application/x-sf-file', JSON.stringify({ folder: d, from: kind })); e.dataTransfer.effectAllowed = 'move'; setDragFile(`d:${d}`); }} onDragEnd={() => { setDragFile(null); setDropDir(null); }} {...dirDrag(d)}>
       <span className="fx-ico fe-dirico"><Icon name="folder" size={20} /></span>
       {editing ? <input autoFocus className="fe-dirname" value={rnDir.value} maxLength={120} onClick={(e) => e.stopPropagation()} onChange={(e) => setRnDir({ ...rnDir, value: e.target.value })} onFocus={(e) => e.target.select()} onBlur={saveDirName} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.stopPropagation(); setRnDir(null); } }} />
         : <a className="fname" title={`Open ${d}`} onClick={(e) => { e.stopPropagation(); setCwd(d); }}>{label(d)}</a>}
       <span className="fe-col fe-type">Folder</span><span className="fe-col fe-size">{n} file{n === 1 ? '' : 's'}</span><span className="fe-col fe-when" />
-      {!editing && <span className="fe-actions"><button className="mini" title="Open" onClick={(e) => { e.stopPropagation(); setCwd(d); }}><Icon name="folder" size={13} /> Open</button>
-        <button className="mini ghost" title="Rename folder" onClick={(e) => { e.stopPropagation(); setRnDir({ path: d, value: baseOf(d) }); }}><Icon name="edit" /></button>
-        <button className={`mini ghost ${mv?.name === d ? 'on' : ''}`} title="Move into another folder" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => openMove(e, { name: d }, true)}><Icon name="swap" size={13} /></button>
-        <button className="mini ghost" title="Delete folder" onClick={(e) => { e.stopPropagation(); removeDir(d); }}><Icon name="x" /></button></span>}
+      {!editing && <span className="fe-actions">{dirActs(d)}</span>}
     </li>);
   };
   const crumbs = cwd ? cwd.split('/') : [];
   const Th = ({ k, children, cls }) => (<button className={`fe-th ${cls || ''} ${sort.key === k ? 'on' : ''}`} onClick={() => sortBy(k)}>{children}{sort.key === k && <span className="fe-sortdir">{sort.dir > 0 ? '▴' : '▾'}</span>}</button>);
-  const side = (ids) => ids.map((id) => { const k = KINDS.find((x) => x.id === id); return (<button key={k.id} role="tab" aria-selected={kind === k.id} className={`fe-cat ${kind === k.id ? 'on' : ''} ${dragFile && dropOn === k.id ? 'drop' : ''} ${dragFile && (dragFile.startsWith('d:') || !moveTargets(dragFile, kind).includes(k.id)) && k.id !== kind ? 'nodrop' : ''}`} title={k.hint} onClick={() => setKind(k.id)}
+  const side = (ids) => ids.map((id) => { const k = KINDS.find((x) => x.id === id); return (<button key={k.id} role="tab" aria-selected={kind === k.id} style={{ '--c': CAT_C[k.id] }} className={`fe-cat ${kind === k.id ? 'on' : ''} ${dragFile && dropOn === k.id ? 'drop' : ''} ${dragFile && (dragFile.startsWith('d:') || !moveTargets(dragFile, kind).includes(k.id)) && k.id !== kind ? 'nodrop' : ''}`} title={k.hint} onClick={() => setKind(k.id)}
     onDragOver={(e) => { if (dragFile && !dragFile.startsWith('d:') && moveTargets(dragFile, kind).includes(k.id)) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; setDropOn(k.id); } }} onDragLeave={() => setDropOn((d) => (d === k.id ? null : d))}
     onDrop={(e) => { const raw = e.dataTransfer.getData('application/x-sf-file'); if (!raw) return; e.preventDefault(); e.stopPropagation(); const { name, from, folder } = JSON.parse(raw); setDropOn(null); setDragFile(null); if (!folder && moveTargets(name, from).includes(k.id)) doMove(name, from, k.id); }}><Icon name={k.icon} size={16} /><span className="fe-clab">{k.label}</span>{counts[k.id] ? <em>{counts[k.id]}</em> : null}</button>); });
   const total = shown.length;
-  return (<div className={`fe ${drag ? 'dragging' : ''}`}
+  // the strip at the bottom: the selected file or folder, or what this category is for
+  const selDir = sel?.startsWith('d:') && dirs.includes(sel.slice(2)) ? sel.slice(2) : null;
+  const usedBy = (list) => { const t = [...new Set(list.flatMap((f) => { const x = refsTo(nodes, kind, f.name); return [...x.linked, ...x.direct].map(title); }))]; return t.length ? `Used by ${t.slice(0, 4).join(', ')}${t.length > 4 ? ` and ${t.length - 4} more` : ''}` : null; };
+  const selGroup = selFile && groups.find((g) => g.files.includes(selFile))?.id;
+  const spot = selFile ? { id: selFile.name, c: colorOf(selFile, selGroup), pic: thumbOf(selFile, selGroup, false), name: baseOf(selFile.name), text: [typeOf(selFile), size(selFile.size), when(selFile.mtime)].filter(Boolean).join(' · '), used: usedBy([selFile]), acts: acts(selFile) }
+    : selDir ? { id: sel, c: DIR_C, pic: <span className="fx-ico"><Icon name="folder" size={22} /></span>, name: baseOf(selDir), text: `Folder · ${inside(selDir).length} file${inside(selDir).length === 1 ? '' : 's'}`, used: usedBy(inside(selDir)), acts: dirActs(selDir) }
+    : { id: '', c: CAT_C[kind], pic: <span className="fx-ico"><Icon name={cur.icon} size={22} /></span>, name: cur.label, text: HELP[kind] };
+  // the highlight follows the selected item, the pill the open category
+  const rail = useRef(); const pill = useRef(); const body = useRef(); const stage = useRef(); const glide = useRef(); const raf = useRef(0);
+  const place = () => { putOver(pill.current, rail.current?.querySelector('.fe-cat.on'), rail.current); putOver(glide.current, stage.current?.querySelector('.fe-row.sel'), stage.current); };
+  const placeRef = useRef(place); placeRef.current = place;
+  useLayoutEffect(() => { place(); });
+  useEffect(() => { const ro = new ResizeObserver(() => placeRef.current()); ro.observe(stage.current); ro.observe(rail.current); return () => { ro.disconnect(); cancelAnimationFrame(raf.current); raf.current = 0; }; }, []);
+  // large icons: card edges light up around the pointer, on the neighbours too (only cards near it are touched)
+  const light = (e) => { if (view !== 'grid' || raf.current) return; const { clientX: x, clientY: y } = e; raf.current = requestAnimationFrame(() => { raf.current = 0; const b = body.current; if (!b) return;
+    const near = [...b.querySelectorAll('.fe-row')].map((el) => [el, el.getBoundingClientRect()]);
+    for (const [el, o] of near) { if (x > o.left - 200 && x < o.right + 200 && y > o.top - 200 && y < o.bottom + 200) { el.style.setProperty('--mx', `${x - o.left}px`); el.style.setProperty('--my', `${y - o.top}px`); el.dataset.lit = ''; } else if (el.dataset.lit !== undefined) delete el.dataset.lit; } }); };
+  const unlight = () => { cancelAnimationFrame(raf.current); raf.current = 0; body.current?.querySelectorAll('[data-lit]').forEach((el) => delete el.dataset.lit); };
+  return (<div className={`fe ${drag ? 'dragging' : ''}`} style={{ '--sc': CAT_C[kind], '--fc': spot.c }}
     onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrag(true); } }}
     onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrag(false); }}
     onDrop={(e) => { e.preventDefault(); setDrag(false); if (e.dataTransfer.files.length) upload(e.dataTransfer.files, null); }}>
     <div className="fe-top">
-      <div className="fe-crumb"><Icon name="folder" size={15} /><span>{kind === 'global' ? 'Shared' : 'Project'}</span><Icon name="chevron" size={12} className="fe-sep" />
+      <div className="fe-crumb"><Icon name="folder" size={17} className="fe-logo" /><span className="fe-scope">{kind === 'global' ? 'Shared' : 'Project'}</span><Icon name="chevron" size={12} className="fe-sep" />
         {[{ p: '', t: cur.label }, ...crumbs.map((t, i) => ({ p: crumbs.slice(0, i + 1).join('/'), t }))].map((c, i, all) => (<React.Fragment key={c.p || '.'}>{i > 0 && <Icon name="chevron" size={12} className="fe-sep" />}
           {i === all.length - 1 ? <b className={`fe-crumbseg ${dropDir === c.p ? 'drop' : ''}`} {...dirDrag(c.p)}>{c.t}</b> : <button className={`ghost fe-crumbseg ${dropDir === c.p ? 'drop' : ''}`} title={c.p ? `Open ${c.p}` : `Back to ${cur.label}`} onClick={() => setCwd(c.p)} {...dirDrag(c.p)}>{c.t}</button>}</React.Fragment>))}
       </div>
       <div className="fe-search"><Icon name="search" size={14} /><input placeholder={`Search ${cur.label}`} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape' && q) { e.stopPropagation(); setQ(''); } }} />{q && <button className="ghost mini" title="Clear" onClick={() => setQ('')}><Icon name="x" size={12} /></button>}</div>
       <div className="fe-seg" role="group" aria-label="View"><button className={view === 'list' ? 'on' : ''} title="Details" onClick={() => setView('list')}><Icon name="list" size={15} /></button><button className={view === 'grid' ? 'on' : ''} title="Large icons" onClick={() => setView('grid')}><Icon name="grid" size={15} /></button></div>
-      <button className="fe-upload" onClick={() => setNewDir('')} title={`New folder in ${cwd ? baseOf(cwd) : cur.label}`}><Icon name="folder" size={14} /> New folder</button>
-      {kind !== 'global' && <button className="fe-upload" onClick={() => setImporting(true)} title="Copy files from another project into this one"><Icon name="download" size={14} /> Import from project</button>}
-      <button className="primary fe-upload" onClick={() => choose(kind)} title={HELP[kind]}><Icon name="upload" size={14} /> Upload</button>
+      <button className="fe-upload" onClick={() => setNewDir('')} title={`New folder in ${cwd ? baseOf(cwd) : cur.label}`}><Icon name="folder" size={14} /><span> New folder</span></button>
+      {kind !== 'global' && <button className="fe-upload" onClick={() => setImporting(true)} title="Copy files from another project into this one"><Icon name="download" size={14} /><span> Import from project</span></button>}
+      <button className="primary fe-upload" onClick={() => choose(kind)} title={HELP[kind]}><Icon name="upload" size={14} /><span> Upload</span></button>
       <input ref={picker} type="file" multiple hidden onChange={(e) => { upload(e.target.files, pickFor.current); e.target.value = ''; }} />
+      {onClose && <button className="fe-close" title="Close (Esc)" aria-label="Close" onClick={onClose}><Icon name="x" size={14} /></button>}
     </div>
     <div className="fe-body">
-      <nav className="fe-side" role="tablist" aria-label="Categories">
+      <nav className="fe-side" role="tablist" aria-label="Categories" ref={rail}><span className="fe-pill" ref={pill} />
         <div className="fe-sidehead">This project</div>{side(['videos', 'transcripts', 'examples', 'skills', 'assets'])}
         <div className="fe-sidehead">Shared</div>{side(['global'])}
         <div className="fe-sidefoot muted small">Drop files anywhere in this window, or paste an image with Ctrl+V.</div>
       </nav>
       <main className="fe-main">
-        <div className="fe-hint muted small">{HELP[kind]}</div>
         {Object.entries(uploads).map(([n, p]) => <div key={n} className="prog"><div style={{ width: `${p * 100}%` }} /><span>{n} · {Math.round(p * 100)}%</span></div>)}
         {err && <div className="err">{err}</div>}
         {view === 'list' && groups.length > 0 && <div className="fe-head"><span className="fe-hico" /><Th k="name" cls="fe-hname">Name</Th><Th k="type" cls="fe-type">Type</Th><Th k="size" cls="fe-size">Size</Th><Th k="mtime" cls="fe-when">Modified</Th></div>}
-        <div className={`fe-scroll ${view}`}>
+        <div className={`fe-scroll ${view}`} ref={body} onPointerMove={light} onPointerLeave={unlight}><div className="fe-stage" ref={stage}><span className="fe-glide" ref={glide} />
           {(newDir !== null || shownDirs.length > 0) && <ul className="fx-list fe-list fe-dirs">
-            {newDir !== null && <li className="fx-row fe-row fe-folder"><span className="fx-ico fe-dirico"><Icon name="folder" size={20} /></span><input autoFocus className="fe-dirname" placeholder="Folder name" value={newDir} maxLength={120} onChange={(e) => setNewDir(e.target.value)} onBlur={makeDir} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.stopPropagation(); setNewDir(null); } }} /></li>}
+            {newDir !== null && <li className="fx-row fe-row fe-folder" style={{ '--c': DIR_C }}><span className="fx-ico fe-dirico"><Icon name="folder" size={20} /></span><input autoFocus className="fe-dirname" placeholder="Folder name" value={newDir} maxLength={120} onChange={(e) => setNewDir(e.target.value)} onBlur={makeDir} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.stopPropagation(); setNewDir(null); } }} /></li>}
             {shownDirs.map(folderRow)}
           </ul>}
           {groups.map((g) => { const shut = !q && isClosed(g.id, g.files.length); return (
-            <section key={g.id} className="fe-group">
+            <section key={g.id} className="fe-group" style={{ '--c': FILE_C[g.id] || FILE_C.other }}>
               <button className="fe-ghead" onClick={() => toggle(g.id, g.files.length)} aria-expanded={!shut}><Icon name="chevron" size={11} className={`fe-caret ${shut ? '' : 'open'}`} /><Icon name={g.icon} size={14} /><span>{g.label}</span><em>{g.files.length}</em></button>
-              {!shut && <ul className="fx-list fe-list">{g.files.map((f) => row(f, g))}</ul>}
+              {!shut && <ul className="fx-list fe-list">{g.files.map((f, i) => row(f, g, i))}</ul>}
             </section>); })}
           {!groups.length && !shownDirs.length && newDir === null && <div className="fx-empty fe-empty">{q ? <>No results for “{q}”.</> : <>This folder is empty.<br /><span className="small">Drop files here, use Upload, or make a New folder.</span></>}</div>}
-        </div>
+        </div></div>
       </main>
     </div>
-    <div className="fe-status"><span>{total} item{total === 1 ? '' : 's'}{q && files.length !== total ? ` of ${files.length}` : ''}</span>{selFile && <span>1 selected · {selFile.name} · {size(selFile.size)}</span>}{kind === 'transcripts' && <span className="grow muted">Double-click a transcript to browse and edit it</span>}{(kind === 'assets' || kind === 'global' || kind === 'videos') && files.length > 0 && <span className="grow muted">Double-click a file to preview it</span>}</div>
+    <div className="fe-spot">
+      <span key={`${kind}/${spot.id}`} className="fe-big">{spot.pic}</span>
+      <div key={`i${kind}/${spot.id}`} className="fe-info"><b title={spot.name}>{spot.name}</b><p>{spot.text}</p>{spot.used && <p className="fe-used">{spot.used}</p>}</div>
+      {spot.acts && <span className="fe-spotacts">{spot.acts}</span>}
+    </div>
+    <div className="fe-status"><span>{total} item{total === 1 ? '' : 's'}{q && files.length !== total ? ` of ${files.length}` : ''}</span><span className="grow" />{files.length > 0 && kind !== 'examples' && <span>{kind === 'transcripts' ? 'Double-click a transcript to browse and edit it' : kind === 'skills' ? 'Double-click a skill to read it' : 'Double-click a file to preview it'}</span>}</div>
     {drag && <div className="fx-drop"><div><b>Drop to add</b><div className="small">{kind === 'global' ? `to Global${cwd ? ` › ${cwd}` : ''}` : `sorted by file type${cwd ? ` (${cur.label} files into ${cwd})` : ''}`}</div></div></div>}
     {mdView && createPortal(<MdModal title={mdView} url={kind === 'global' ? `/media/global/${encPath(mdView)}` : `/media/${projectId}/skills/${encPath(mdView)}`} filename={baseOf(mdView)} onClose={() => setMdView(null)} />, document.body)}
     {mv && createPortal(<div className="fe-movemenu" style={{ left: mv.x, top: mv.y }} onMouseDown={(e) => e.stopPropagation()}><div className="fe-movehead">Move “{baseOf(mv.name).length > 26 ? `${baseOf(mv.name).slice(0, 24)}…` : baseOf(mv.name)}” to</div>
