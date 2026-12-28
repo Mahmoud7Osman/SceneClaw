@@ -70,7 +70,8 @@ test('sharing on the network needs a password, and a version that has a login', 
 test('another program’s container is left alone', async () => { const t = pretend({ containers: { sceneclaw: old({ isSceneClaw: false }) } }); await t.flow.start(); assert.equal(t.last().view, 'problem'); assert.deepEqual(t.d.log, []); });
 test('no update: says so and touches nothing', async () => { const t = pretend({ containers: { sceneclaw: old({ imageId: 'id-cpu' }) }, published: { cpu: 'yes' } }); await t.flow.update(); assert.match(t.last().title, /newest/); assert.deepEqual(t.d.log, ['pull cpu']); });
 
-test('Linux: a dock finds the icon, an installed entry wins, and an entry of the user stays', async () => {
+// only runs on Linux, like the code it checks: that splits a list of folders at every ":", which a Windows path (C:\...) has too
+test('Linux: a dock finds the icon, an installed entry wins, and an entry of the user stays', { skip: process.platform !== 'linux' }, async () => {
   const { linuxEntry } = await import('../src/linux-entry.js'), { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
   const t = mkdtempSync(join(tmpdir(), 'sc-entry-')), env = { XDG_DATA_HOME: join(t, 'own'), XDG_DATA_DIRS: join(t, 'sys') }, file = join(t, 'own/applications/sceneclaw.desktop'), icon = join(import.meta.dirname, '../build/icons/512x512.png');
   const go = (...command) => linuxEntry({ command, icon, env }); mkdirSync(join(t, 'sys/applications'), { recursive: true });

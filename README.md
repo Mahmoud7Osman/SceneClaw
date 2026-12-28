@@ -5,11 +5,11 @@
 <h1 align="center">SceneClaw</h1>
 
 <p align="center">
-  <b>Wire up a video. Let the agents build it.</b>
+  <b>Wire up your ideas. Let the agents do the hard work.</b>
 </p>
 
 <p align="center">
-  A video studio on a canvas, running on your own computer. You lay out the scenes and say what each one shows.
+  SceneClaw is an open source, general-purpose, agent-driven video and motion graphics automation and production framework. You lay out the scenes and say what each one shows.
   AI agents write the animation, speak the narration, even record the screen.
 </p>
 
