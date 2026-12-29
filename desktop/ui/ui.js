@@ -25,7 +25,7 @@ const pages = {
   loading(s) {
     if (view === 'loading') { if (live.say.textContent !== s.text) { live.say.textContent = s.text; live.say.classList.remove('new'); void live.say.offsetWidth; live.say.classList.add('new'); } } else {
       live.say = el('p', { class: 'say' }, s.text); live.line = el('div', { class: 'line wait' }, el('i'));
-      page.replaceChildren(el('div', { class: 'in center' }, drawCrab(230, 'working'), el('h1', { class: 'word' }, 'SceneClaw ', el('span', {}, 'Studio')), live.say, live.line));
+      page.replaceChildren(el('div', { class: 'in center' }, drawCrab(230, 'working'), el('h1', { class: 'word' }, 'SceneClaw'), live.say, live.line));
     }
     live.line.className = `line ${s.done ? 'full' : 'wait'}`; crab.set(s.done ? 'normal' : 'working');
   },
@@ -46,7 +46,7 @@ const pages = {
         el('div', { class: 'grow' }, el('b', {}, x.title), el('p', {}, x.text), x.command && command(x.command), (x.link || x.button) && el('div', { class: 'row' }, x.button && el('button', { class: 'btn mini main', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'One moment…'; await api.act(`fix:${x.button[0]}`); b.disabled = false; b.textContent = x.button[1]; } }, x.button[1]), x.link && link(x.link)))))),
       s.fixFailed && el('div', { class: 'note bad' }, s.fixFailed), el('span', { class: 'live' }, 'Waiting for Docker'), details(s.details)));
   },
-  problem(s) { page.replaceChildren(el('div', { class: 'in center' }, drawCrab(150, s.good ? 'logo' : 'normal'), el('h1', { style: 'margin-top:12px' }, s.title), el('p', {}, s.text), details(s.details, !s.good), buttons(s.buttons))); },
+  problem(s) { page.replaceChildren(el('div', { class: 'in center' }, drawCrab(150, s.good ? 'logo' : 'normal'), el('h1', { style: 'margin-top:12px' }, s.title), el('p', {}, s.text), details(s.details, !s.good), buttons(s.buttons), s.link && link(s.link))); },
   setup(s) {
     const c = { ...s.choice, port: s.port }, g = s.gpu, ready = g.state === 'ready', k = s.computer, win = s.platform === 'win32', size = (n) => (s.changing ? '' : n ? `${gb(n)} GB download` : 'Size unknown: Docker Hub did not answer');
     const faster = win ? [] : ['Video encoding', 'rendering'], gives = s.gpuImageMissing

@@ -1,10 +1,17 @@
 
 name: Docker Image CI
 
+# Which tag an image gets on Docker Hub:
+#   A version tag, for example v1.2.0   -> `1.2.0` and `latest`. `latest` is what people run, and what "Check for updates" compares with.
+#   A test version, v1.2.0-beta.1       -> only `1.2.0-beta.1`
+#   A push to main, or "Run workflow"   -> only `edge`: for trying things out, nobody is offered it as an update
+# Every image also gets a tag with its commit.
+
 on:
   push:
     branches: ["main"]
-    # Changes to the documentation or the desktop launcher don't change the image: skip the build. A push that also touches any other file still builds.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+    # (Only for main: GitHub does not look at the paths when a tag is pushed, so a version always gets its image.) Changes to the documentation or the desktop launcher don't change the image: skip the build. A push that also touches any other file still builds.
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -25,9 +32,11 @@ on:
 env:
   IMAGE_NAME: sceneclaw
 
-# One build at a time: two at once would each make their own new layers and overwrite each other's cache
+# One build at a time: two at once would each make their own new layers and overwrite each other's cache. The others wait their turn (`queue: max`;
+# without it a newer push would cancel a version that is still waiting). So a tag pushed together with main reuses the layers main just made.
 concurrency:
-  group: docker-image-${{ github.ref }}
+  group: docker-image-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  queue: max
 
 jobs:
   build:
@@ -47,15 +56,25 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/sceneclaw
+          # `latest` comes with the first line by itself, for real versions only. The labels hold the version, which the desktop app shows
+          tags: |
+            type=semver,pattern={{version}}
+            type=edge,branch=main
+            type=sha,format=long,prefix=
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/sceneclaw:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/sceneclaw:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           # This machine starts empty. The layers of earlier builds come back from the `buildcache` tag, so unchanged ones stay the SAME layers and
           # nobody downloads them again. Do not delete that tag: the next build would renew every layer (about 2 GB for everyone who updates).
           cache-from: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/sceneclaw:buildcache

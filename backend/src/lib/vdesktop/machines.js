@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { localData, deskRoot, editorData, editorExtensions } from './dirs.js';
+import { localData, deskRoot, editorData, editorExtensions, removeTree, clearPlace } from './dirs.js';
 import { cleanApps } from './apps.js';
 
 const run = promisify(execFile);
@@ -25,7 +25,6 @@ const savedDir = (id) => path.join(machineDir(id), 'saved');
 const deskDir = (id) => { machineDir(id); return path.join(deskRoot(), id); };
 const deskHome = (id) => path.join(deskDir(id), 'home');
 const unsaved = (id) => path.join(deskDir(id), 'unsaved');
-const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 
 const busy = new Map(); // id -> 'setup' | 'recording' | 'copying'
 export const machineUse = (id) => busy.get(id) || null;
@@ -61,7 +60,7 @@ const write = (id, m) => fs.writeFileSync(path.join(machineDir(id), 'machine.jso
 
 // `from` as it is, sharing its blocks where the file system can; links stay links
 async function copy(from, to) {
-  remove(to); fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+  clearPlace(to); fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   if (fs.existsSync(from)) await run('cp', ['-a', '--reflink=auto', `${from}/.`, to], { maxBuffer: 1 << 20 });
 }
 // locks a program left behind name a process of another run: it would refuse to start, or hand over to a stranger
@@ -77,8 +76,8 @@ async function save(id) {
   if (!fs.existsSync(unsaved(id))) return;
   const saved = savedDir(id); const next = `${saved}.new`; const old = `${saved}.old`;
   await copy(deskDir(id), next); fs.rmSync(path.join(next, 'unsaved'), { force: true });
-  remove(old); if (fs.existsSync(saved)) fs.renameSync(saved, old);
-  fs.renameSync(next, saved); remove(old);
+  clearPlace(old); if (fs.existsSync(saved)) fs.renameSync(saved, old);
+  fs.renameSync(next, saved); clearPlace(old);
   fs.rmSync(unsaved(id), { force: true });
 }
 
@@ -99,7 +98,7 @@ export async function takeMachine(id, use) {
     home: deskHome(id), browser: path.join(deskDir(id), 'browser'),
     async done() { // a setup is saved first; if that fails the desk is left as it is, to be saved next time
       if (over) return; over = true;
-      try { if (use === 'setup') await save(id); remove(deskDir(id)); } finally { busy.delete(id); }
+      try { if (use === 'setup') await save(id); clearPlace(deskDir(id)); } finally { busy.delete(id); }
     },
   };
 }
@@ -147,7 +146,7 @@ export async function createMachine({ name, from = 'blank' } = {}) {
     if (from === 'computer') await fromThisComputer(id);
     if (source) { recover(source.id); await save(source.id); await copy(savedDir(source.id), savedDir(id)); repoint(savedDir(id), deskDir(source.id), deskDir(id)); }
     write(id, { name: clean, created: Date.now(), apps: source?.apps });
-  } catch (e) { remove(machineDir(id)); throw e; }
+  } catch (e) { removeTree(machineDir(id)); throw e; }
   finally { busy.delete(id); if (source) busy.delete(source.id); }
   return read(id);
 }
@@ -161,5 +160,5 @@ export function setMachineApps(id, apps) {
 export function deleteMachine(id) {
   const m = getMachine(id);
   if (busy.has(id)) throw fail(409, `The machine “${m.name}” is in use: close its desktop, or wait for the recording to finish.`);
-  remove(deskDir(id)); remove(machineDir(id));
+  removeTree(deskDir(id)); removeTree(machineDir(id));
 }

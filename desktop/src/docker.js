@@ -130,6 +130,10 @@ export class Docker {
     const c = json(r.out)?.[0]; if (!c) return null; const i = json((await this.run(['image', 'inspect', c.Image])).out)?.[0];
     return describe(c, i?.Config?.Env || []);
   }
+  // an image on this computer: its fingerprints on the registry (none when it was built here), its layers, and the version it says it is
+  async imageAbout(id) {
+    const i = json((await this.run(['image', 'inspect', id])).out)?.[0]; return i ? { digests: (i.RepoDigests || []).map((d) => d.split('@')[1]), layers: i.RootFS?.Layers || [], version: i.Config?.Labels?.['org.opencontainers.image.version'] || '' } : null;
+  }
   async imageId(image) { const r = await this.run(['image', 'inspect', '--format', '{{.Id}}', tagged(image)]); return r.ok ? r.out.trim() : ''; }
 
   // Is it on the registry, for which processors, and how big? { state: 'yes' | 'no' | 'unknown', archs, sizes, bytes }

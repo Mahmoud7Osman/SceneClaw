@@ -6,16 +6,21 @@
 // nothing here can delete.
 import { badPort, freePort, nextPort } from './docker.js';
 import { computer, findGpu, fix, helpFor, MIN_DRIVER } from './system.js';
+import { RELEASES } from './updates.js';
 
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const LOGIN_FILE = '/app/backend/src/lib/auth.js'; // an image without it has no login, so it must not be opened to other devices
 export const setupCommand = ['node', '/app/backend/src/password.js'];
 const known = (e) => e.why || 'other';
+export const sizeText = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+
+const KEPT = 'Your projects, settings and sign-ins are kept. Programs you installed with apt-get inside the container have to be installed again.';
 
 export class Flow {
   // show(state): draws a page. openHome(url): the editor. images / container: config/*.json. settings: { get(), set(patch) }
-  constructor({ docker, images, container, show, openHome, log = () => {}, vendors = () => [], minimum = 1100, gpuFinder = findGpu }) {
-    Object.assign(this, { docker, images, box: container, show, openHome, log, vendors, minimum, gpuFinder }); this.turn = 0; this.busy = null; this.state = {}; this.port = 0;
+  // updates: updates.js. working(): how many things SceneClaw is doing right now
+  constructor({ updates = null, working = async () => 0, docker, images, container, show, openHome, log = () => {}, vendors = () => [], minimum = 1100, gpuFinder = findGpu }) {
+    Object.assign(this, { updates, working, docker, images, box: container, show, openHome, log, vendors, minimum, gpuFinder }); this.turn = 0; this.busy = null; this.state = {}; this.port = 0;
   }
   get name() { return this.box.name; } get old() { return `${this.box.name}-previous`; }
   // every action gets a turn; an older one that is still waiting for something then stops at its next step
@@ -119,8 +124,8 @@ export class Flow {
     } finally { clearTimeout(quiet); }
     return this.gone(turn) ? null : { image, platform, note };
   }
-  async make(turn, choice) {
-    const got = await this.fetchImage(turn, choice.mode); if (!got) return; const before = this.current;
+  async make(turn, choice, ready = null) { // ready: the image, when it was just downloaded
+    const got = ready || await this.fetchImage(turn, choice.mode); if (!got) return; const before = this.current;
     if (choice.network && !await this.docker.has(got.image, LOGIN_FILE)) return this.problem(turn, 'This version cannot be shared yet', 'The SceneClaw version on Docker Hub has no login, so anyone on your network could open it. You can use it on this computer now, and share it after an update.', [['only-me', 'Use it on this computer', 'main'], ['setup', 'Back']]);
     if (this.gone(turn)) return; this.loading(turn, 'Starting SceneClaw');
     const mounts = before?.mounts.length ? before.mounts : [`${this.box.dataVolume}:/data`, `${this.box.glbVolume}:/glb-pack`];
@@ -139,17 +144,34 @@ export class Flow {
   }
 
   // ---- updates ----
+  // Asks without showing or downloading anything. null: it cannot be told (no internet, or an image of your own)
+  async look(c = this.current) {
+    if (!this.updates || !c) return null;
+    try { const u = await this.updates.look({ docker: this.docker, container: c, images: c.gpu ? [this.images['gpu-enabled'], this.images['cpu-only']] : [this.images['cpu-only']], arch: this.info?.arch }); return u.state === 'unknown' ? null : u; } catch (e) { this.log(`Looking for updates: ${e.message}`); return null; }
+  }
   async update() {
     this.seen = null; const turn = this.begin(); this.since = Date.now(); this.loading(turn, 'Looking for a new version'); if (!await this.needDocker(turn)) return; const c = await this.find(turn); if (this.gone(turn) || c === undefined) return; if (!c) return this.setupPage(turn); this.current = c;
+    const u = await this.look(c); if (this.gone(turn)) return; const newest = () => this.problem(turn, 'You have the newest version', 'There is nothing to update.', [['start', 'Back to SceneClaw', 'main']], { good: true });
+    if (u?.state === 'same') return newest();
+    if (u) return this.problem(turn, u.version ? `SceneClaw ${u.version} is available` : 'A new version is available', `${u.have ? `You have ${u.have}. ` : ''}${u.bytes ? `The download is about ${sizeText(u.bytes)}. ` : ''}You can go on working while it downloads; then SceneClaw restarts. ${KEPT}`,
+      [['get', 'Update', 'main'], ['start', 'Later']], { good: true, link: u.version ? ['What is new', `${RELEASES}/tag/v${u.version}`] : undefined });
+    // it cannot be told from here: download it and compare
     const got = await this.fetchImage(turn, c.gpu ? 'gpu' : 'cpu'); if (!got) return; const id = await this.docker.imageId(got.image); if (this.gone(turn)) return;
-    if (id && id === c.imageId) return this.problem(turn, 'You have the newest version', 'There is nothing to update.', [['start', 'Back to SceneClaw', 'main']], { good: true });
-    this.problem(turn, 'A new version is ready', 'SceneClaw restarts with it. Your projects, settings and sign-ins are kept. Running work stops, and programs you installed with apt-get inside the container have to be installed again.', [['replace', 'Restart with the new version', 'main'], ['start', 'Later']], { good: true });
+    if (id && id === c.imageId) return newest();
+    this.problem(turn, 'A new version is ready', `SceneClaw restarts with it, and running work stops. ${KEPT}`, [['replace', 'Restart with the new version', 'main'], ['start', 'Later']], { good: true });
+  }
+  // the Update button: download, then restart with it. Work that is still running is never stopped without asking
+  async get() {
+    const turn = this.begin(); this.since = Date.now(); this.last = null; if (!this.current) this.current = await this.find(turn); if (this.gone(turn) || !this.current) return;
+    const got = await this.fetchImage(turn, this.current.gpu ? 'gpu' : 'cpu'); if (!got) return; const n = await this.working().catch(() => 0); if (this.gone(turn)) return;
+    if (n) return this.problem(turn, 'The new version is downloaded', `SceneClaw is working on ${n === 1 ? 'something' : `${n} things`} right now, and restarting ends that. You can also restart later: SceneClaw → Check for updates.`, [['replace', 'Restart now', 'main'], ['start', 'Later']], { good: true });
+    await this.make(turn, this.same(), got);
   }
   same() { const c = this.current; return { mode: c.gpu ? 'gpu' : 'cpu', port: c.port || this.box.port, cpus: c.cpus, memoryGb: c.memoryGb, network: c.network }; }
 
   async act(id) { // a button on a problem page
     const turnTo = async (choice) => { const turn = this.begin(); this.since = Date.now(); if (!this.current) this.current = await this.find(turn); if (!this.gone(turn) && this.current !== undefined) await this.make(turn, choice); };
-    if (id === 'start') return this.start(); if (id === 'setup') return this.change(); if (id === 'again') return this.last ? turnTo(this.last) : this.update(); if (id === 'replace') return turnTo(this.same());
+    if (id === 'start') return this.start(); if (id === 'setup') return this.change(); if (id === 'again') return this.last ? turnTo(this.last) : this.update(); if (id === 'replace') return turnTo(this.same()); if (id === 'get') return this.get();
     const base = this.last || (this.current ? this.same() : { mode: 'cpu', port: this.box.port });
     if (id === 'no-gpu') return turnTo({ ...base, mode: 'cpu' }); if (id === 'only-me') return turnTo({ ...base, network: false, password: '' }); if (id.startsWith('port:')) return turnTo({ ...base, port: Number(id.slice(5)) });
     if (id === 'cancel') { const setup = !this.current; this.begin(); return setup ? this.change() : this.start(); }

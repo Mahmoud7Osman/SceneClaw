@@ -22,7 +22,8 @@ export function openEditor({ url, icon, bg, preload, bounds, page, askPreload })
   const ses = session.defaultSession, own = (u) => sameHome(url, u);
   ses.setPermissionRequestHandler((c, what, done, d) => done(ALLOWED.has(what) && own(d.requestingUrl || c.getURL()))); ses.setPermissionCheckHandler((_c, what, origin) => ALLOWED.has(what) && own(origin));
   const web = { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: true };
-  const w = new BrowserWindow({ width: 1440, height: 900, minWidth: 800, minHeight: 560, ...bounds, show: false, backgroundColor: bg, icon, title: 'SceneClaw Studio', webPreferences: web });
+  const w = new BrowserWindow({ width: 1440, height: 900, minWidth: 800, minHeight: 560, ...bounds, show: false, backgroundColor: bg, icon, title: 'SceneClaw', webPreferences: web });
+  w.on('page-title-updated', (e, title) => { if (/^SceneClaw Studio$/.test(title)) { e.preventDefault(); w.setTitle('SceneClaw'); } }); // the page's own title, made for a browser tab
   protect(w.webContents, own, { backgroundColor: bg, icon, autoHideMenuBar: true, webPreferences: web });
   // unsaved changes: Electron would silently refuse to close or leave
   w.webContents.on('will-prevent-unload', (e) => { const r = dialog.showMessageBoxSync(w, { type: 'question', message: 'Leave without saving?', detail: 'Some changes are not saved yet.', buttons: ['Leave', 'Stay'], defaultId: 1, cancelId: 1, noLink: true }); if (r === 0) e.preventDefault(); else w.stayed?.(); });
@@ -31,7 +32,7 @@ export function openEditor({ url, icon, bg, preload, bounds, page, askPreload })
   // prompt() does not exist in Electron, and the editor renames things with it: a small window asks instead
   ipcMain.removeAllListeners('prompt'); ipcMain.on('prompt', (e, message, value) => {
     const from = BrowserWindow.fromWebContents(e.sender); if (askOpen || !from || !own(e.senderFrame?.url || '')) { e.returnValue = null; return; } askOpen = true; let answer = null;
-    const a = new BrowserWindow({ parent: from, modal: true, width: 460, height: 210, useContentSize: true, resizable: false, minimizable: false, maximizable: false, show: false, backgroundColor: '#161111', icon, title: 'SceneClaw Studio', autoHideMenuBar: true, webPreferences: { preload: askPreload, contextIsolation: true, sandbox: true, partition: 'launcher' } });
+    const a = new BrowserWindow({ parent: from, modal: true, width: 460, height: 210, useContentSize: true, resizable: false, minimizable: false, maximizable: false, show: false, backgroundColor: '#161111', icon, title: 'SceneClaw', autoHideMenuBar: true, webPreferences: { preload: askPreload, contextIsolation: true, sandbox: true, partition: 'launcher' } });
     a.setMenu?.(null); protect(a.webContents, () => false); a.webContents.ipc.handle('question', () => [String(message).slice(0, 500), String(value).slice(0, 2000)]); a.webContents.ipc.on('answer', (_e, v) => { answer = typeof v === 'string' ? v : null; a.close(); });
     a.once('ready-to-show', () => a.show()); a.on('closed', () => { askOpen = false; e.returnValue = answer; if (!from.isDestroyed()) from.focus(); }); a.loadURL(page);
   });

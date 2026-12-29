@@ -1,8 +1,8 @@
 {
   "name": "sceneclaw-desktop",
-  "productName": "SceneClaw Studio",
+  "productName": "SceneClaw",
   "version": "0.1.0",
-  "description": "Runs SceneClaw Studio in Docker and opens it in its own window",
+  "description": "Runs SceneClaw in Docker and opens it in its own window",
   "author": "Mahmoud Osman",
   "license": "MIT",
   "private": true,
@@ -23,7 +23,7 @@
   "homepage": "https://github.com/Mahmoud7Osman/SceneClawStudio",
   "build": {
     "appId": "com.sceneclaw.studio",
-    "productName": "SceneClaw Studio",
+    "productName": "SceneClaw",
     "artifactName": "SceneClaw-${version}-${os}-${arch}.${ext}",
     "asar": true,
     "npmRebuild": false,

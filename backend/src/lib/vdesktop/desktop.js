@@ -5,7 +5,7 @@
 // be opened on the screen), feh, picom and plank (wallpaper, shadows, dock: look.js), x11vnc (to look at and use a desktop from the browser, viewer.js).
 //   Fedora: xorg-x11-server-Xvfb openbox xdotool chromium xmodmap wmctrl xprop      Debian: xvfb openbox xdotool chromium x11-xserver-utils wmctrl x11-utils
 // SCENECLAW_VDESKTOP_CHROME = another Chromium binary; SCENECLAW_VDESKTOP_NO_SANDBOX=1 only where Chromium's sandbox cannot start (containers).
-import { editorData, editorExtensions, newScratch } from './dirs.js';
+import { editorData, editorExtensions, newScratch, removeTree } from './dirs.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -147,7 +147,7 @@ export async function videoEncoder() {
 // Desktops still running. Their processes have their own process groups (so a whole browser can be killed at once), which also means they would
 // outlive a backend that is stopped mid-recording: kill them when it exits, or is told to stop (a signal ends Node without its 'exit' event).
 const live = new Set();
-const killAll = () => { for (const d of live) { d.killNow(); for (const dir of [d.home, d.scratch]) { try { if (dir) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } } } };
+const killAll = () => { for (const d of live) { d.killNow(); for (const dir of [d.home, d.scratch]) { try { if (dir) removeTree(dir); } catch { /* best effort */ } } } };
 process.once('exit', killAll);
 const onSignal = Object.fromEntries(['SIGINT', 'SIGTERM'].map((sig) => [sig, () => { killAll(); unhook(); if (!process.listenerCount(sig)) process.kill(process.pid, sig); }])); // then let the signal do what it would have done
 const hook = (d) => { if (!live.size) for (const [s, h] of Object.entries(onSignal)) process.on(s, h); live.add(d); };
@@ -732,6 +732,6 @@ export class VirtualDesktop {
     }
     for (const c of [...this.procs].reverse()) { if (c.pid && c.exitCode == null) { try { process.kill(-c.pid, 'SIGTERM'); } catch { /* gone */ } } }
     await sleep(800); this.killNow(); live.delete(this); if (!live.size) unhook();
-    for (const dir of [this.home, this.scratch]) if (dir) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    for (const dir of [this.home, this.scratch]) if (dir) removeTree(dir);
   }
 }

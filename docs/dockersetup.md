@@ -126,6 +126,8 @@ docker pull mahmoud9osman/sceneclaw:latest
 
 Docker downloads only the parts that changed: usually a few MB, more when a large part such as Blender or Claude Code got a new version.
 
+`latest` is the newest released version. Two other kinds of tags exist: a version number (`mahmoud9osman/sceneclaw:1.2.0`) stays on that version, and `edge` is the newest state of the `main` branch, for trying things out before they are released.
+
 **3. Start it again** with the same `docker run` command you used in [Install](#install).
 
 **4. Free up space (optional)** by removing the old image:

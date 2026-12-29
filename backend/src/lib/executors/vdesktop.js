@@ -151,7 +151,8 @@ export function sentences(words) {
 function homeFiles(home) {
   const found = new Map(); // name in the Home -> size and time
   const walk = (dir, rel, depth) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    let list = []; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; } // a folder the recording closed to itself (chmod)
+    for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.name.startsWith('.') || r === GIVEN || found.length >= 50) continue;
       if (e.isDirectory() && depth < 3) walk(path.join(dir, e.name), r, depth + 1);
@@ -163,8 +164,9 @@ function homeFiles(home) {
 }
 function keepFiles(home, dest, before) {
   const found = [...homeFiles(home)].filter(([r, stamp]) => before.get(r) !== stamp).map(([r]) => r);
-  for (const r of found) { fs.mkdirSync(path.dirname(path.join(dest, r)), { recursive: true }); fs.copyFileSync(path.join(home, r), path.join(dest, r)); }
-  return found;
+  return found.filter((r) => {
+    try { fs.mkdirSync(path.dirname(path.join(dest, r)), { recursive: true }); fs.copyFileSync(path.join(home, r), path.join(dest, r)); return true; } catch { return false; } // not readable (chmod): left out
+  });
 }
 
 export default async function vdesktopExecutor({ projectId, meta, params, emit, signal }) {
@@ -284,7 +286,8 @@ export default async function vdesktopExecutor({ projectId, meta, params, emit, 
       } finally {
         unwatch(); session?.end();
         await server?.close();
-        try { await desktop.close(); } finally { await desk?.done(); } // the machine's copy is thrown away
+        // the machine's copy is thrown away. The recording is complete by now: trouble with tidying up is told, and never fails it
+        for (const tidy of [() => desktop.close(), () => desk?.done()]) try { await tidy(); } catch (e) { emit({ type: 'log', text: `Note: the desktop's temporary folder could not be tidied up (${e.message}). The recording is not affected.` }); }
         if (cancelled && (signal?.aborted || !fs.existsSync(take))) fs.rmSync(work, { recursive: true, force: true }); // nothing worth keeping
       }
       if (!state.restart) break;

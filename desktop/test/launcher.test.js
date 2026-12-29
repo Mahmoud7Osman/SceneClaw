@@ -70,6 +70,47 @@ test('sharing on the network needs a password, and a version that has a login', 
 test('another program’s container is left alone', async () => { const t = pretend({ containers: { sceneclaw: old({ isSceneClaw: false }) } }); await t.flow.start(); assert.equal(t.last().view, 'problem'); assert.deepEqual(t.d.log, []); });
 test('no update: says so and touches nothing', async () => { const t = pretend({ containers: { sceneclaw: old({ imageId: 'id-cpu' }) }, published: { cpu: 'yes' } }); await t.flow.update(); assert.match(t.last().title, /newest/); assert.deepEqual(t.d.log, ['pull cpu']); });
 
+// ---- updates ----
+const { newerVersion, place, plainVersion, Updates } = await import('../src/updates.js');
+test('where an image is asked for, and which version is newer', () => {
+  assert.deepEqual(place('a/b'), { host: 'registry-1.docker.io', name: 'a/b', tag: 'latest' }); assert.deepEqual(place('ghcr.io/a/b:1.2'), { host: 'ghcr.io', name: 'a/b', tag: '1.2' }); assert.deepEqual(place('localhost:5000/b'), { host: 'localhost:5000', name: 'b', tag: 'latest' }); assert.equal(place('node').name, 'library/node'); assert.equal(place('a/b@sha256:1'), null);
+  for (const [x, y, yes] of [['0.1.10', '0.1.9', true], ['v1.0.0', '1.0.0', false], ['1.0.0', '1.0.0-beta.1', true], ['1.0.0-beta.1', '1.0.0', false], ['', '1.0.0', false], ['edge', '1.0.0', false]]) assert.equal(newerVersion(x, y), yes, `${x} > ${y}`); assert.equal(plainVersion('edge'), ''); assert.equal(plainVersion('v1.2.0'), '1.2.0');
+});
+// a registry like Docker Hub: a visitor needs a pass, an index leads to one image per processor
+function registry({ tags = {}, version = '1.2.0' } = {}) {
+  const calls = [], body = (o, more) => new Response(JSON.stringify(o), { status: 200, headers: more });
+  const get = async (url, o = {}) => {
+    const u = new URL(url); calls.push(`${o.method || 'GET'} ${u.pathname}`); if (u.host === 'auth.test') return body({ token: 'pass' });
+    if (o.headers?.Authorization !== 'Bearer pass') return new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer realm="https://auth.test/token",service="hub"' } });
+    const m = /^\/v2\/(.+)\/(manifests|blobs)\/(.+)$/.exec(u.pathname); if (m[3] === 'latest') return tags[m[1]] ? new Response(null, { status: 200, headers: { 'docker-content-digest': tags[m[1]] } }) : new Response('', { status: 404 });
+    if (m[3] === 'cfg') return body({ rootfs: { diff_ids: ['a', 'b', 'c'] }, config: { Labels: { 'org.opencontainers.image.version': version } } }); if (m[3] === 'amd') return body({ config: { digest: 'cfg' }, layers: [{ size: 1000 }, { size: 20 }, { size: 3 }] });
+    return body({ manifests: [{ digest: 'proof', platform: { os: 'unknown', architecture: 'unknown' } }, { digest: 'arm', platform: { os: 'linux', architecture: 'arm64' } }, { digest: 'amd', platform: { os: 'linux', architecture: 'amd64' } }] });
+  };
+  return { calls, updates: new Updates({ fetch: get }) };
+}
+const mine = (more) => ({ imageAbout: async () => ({ digests: ['old'], layers: ['a', 'x'], version: '1.1.0', ...more }) }), box = { image: 'me/app:latest', imageId: 'i' };
+test('nothing new: one small question, nothing is read', async () => { const r = registry({ tags: { 'me/app': 'old' } }); assert.equal((await r.updates.look({ docker: mine(), container: box, images: ['me/app'] })).state, 'same'); assert.deepEqual(r.calls, ['HEAD /v2/me/app/manifests/latest', 'GET /token', 'HEAD /v2/me/app/manifests/latest']); });
+test('something new: its version, and the size of only the missing parts', async () => { const r = registry({ tags: { 'me/app': 'new' } }); assert.deepEqual(await r.updates.look({ docker: mine(), container: box, images: ['me/app'] }), { state: 'new', image: 'me/app', digest: 'new', have: '1.1.0', version: '1.2.0', bytes: 23 }); });
+test('the graphics card image counts once it is published', async () => { const go = (tags) => registry({ tags }).updates.look({ docker: mine(), container: box, images: ['me/gpu', 'me/app'] }); assert.equal((await go({ 'me/app': 'old' })).state, 'same'); assert.equal((await go({ 'me/app': 'old', 'me/gpu': 'g' })).image, 'me/gpu'); });
+test('an image of your own, or another tag, is never offered an update', async () => {
+  const r = registry({ tags: { 'me/app': 'new' } }), look = (container, docker = mine()) => r.updates.look({ docker, container, images: ['me/app'] }).then((x) => x.state);
+  assert.equal(await look({ image: 'me/app:edge' }), 'unknown'); assert.equal(await look({ image: 'sceneclaw-studio' }), 'unknown'); assert.equal(await look(box, mine({ digests: [] })), 'unknown'); assert.deepEqual(r.calls, []);
+});
+const offer = (state, more = {}) => ({ look: async () => { if (state === 'fail') throw new Error('offline'); return { state, version: '1.2.0', have: '1.1.0', bytes: 34e7, digest: 'n', image: 'cpu', ...more }; } });
+test('an update is shown first, and downloaded only when asked for', async () => {
+  const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' } }); t.flow.updates = offer('new'); await t.flow.update(); assert.match(t.last().title, /1\.2\.0 is available/); assert.match(t.last().text, /You have 1\.1\.0.*340 MB/); assert.match(t.last().link[1], /tag\/v1\.2\.0$/); assert.deepEqual(t.d.log, []);
+  await t.flow.act('get'); assert.deepEqual(t.d.log, ['pull cpu', 'stop sceneclaw', 'rename sceneclaw sceneclaw-previous', 'run cpu gpu=false port=9898', 'rm sceneclaw-previous']); assert.deepEqual(t.d.containers.sceneclaw.mounts, ['mine:/data']); assert.equal(t.opened.length, 1);
+});
+test('an update waits while SceneClaw is working', async () => {
+  const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' } }); t.flow.updates = offer('new'); t.flow.working = async () => 2; await t.flow.update(); await t.flow.act('get'); assert.match(t.last().text, /working on 2 things/); assert.deepEqual(t.d.log, ['pull cpu']);
+  await t.flow.act('start'); assert.equal(t.opened.length, 1); assert.equal(t.d.containers.sceneclaw.imageId, 'id-old'); await t.flow.act('replace'); assert.equal(t.d.containers.sceneclaw.imageId, 'id-cpu');
+});
+test('an update that does not start brings the old version back', async () => { const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' }, fail: { ready: true } }); t.flow.updates = offer('new'); await t.flow.update(); await t.flow.act('get'); assert.equal(t.d.containers.sceneclaw.imageId, 'id-old'); assert.match(t.last().title, /old setup is back/); });
+test('the newest version downloads nothing; without an answer it is quiet', async () => {
+  const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' } }); t.flow.updates = offer('same'); await t.flow.update(); assert.match(t.last().title, /newest/); assert.deepEqual(t.d.log, []); const n = t.pages.length;
+  for (const s of ['fail', 'unknown']) { t.flow.updates = offer(s); assert.equal(await t.flow.look(), null); } assert.equal(t.pages.length, n);
+});
+
 // only runs on Linux, like the code it checks: that splits a list of folders at every ":", which a Windows path (C:\...) has too
 test('Linux: a dock finds the icon, an installed entry wins, and an entry of the user stays', { skip: process.platform !== 'linux' }, async () => {
   const { linuxEntry } = await import('../src/linux-entry.js'), { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');

@@ -10,7 +10,7 @@ const here = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), out 
 function program() {
   if (process.platform === 'win32') return path.join(out, 'win-unpacked/SceneClaw.exe');
   if (process.platform === 'linux') return path.join(out, 'linux-unpacked/sceneclaw');
-  const app = path.join(out, process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'SceneClaw Studio.app/Contents/MacOS');
+  const app = path.join(out, process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'SceneClaw.app/Contents/MacOS');
   return path.join(app, fs.readdirSync(app)[0]);
 }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sceneclaw-try-')), config = path.join(tmp, 'config'), data = path.join(tmp, 'data'), name = `sceneclaw-try-${process.pid}`;

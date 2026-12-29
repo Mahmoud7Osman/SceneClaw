@@ -15,7 +15,7 @@ h1 { margin:0; font-size:32px; line-height:1.15; font-weight:680; letter-spacing
 /* the crab and the light under it */
 .crab { position:relative; display:grid; place-items:center; } .crab svg { position:relative; overflow:visible; } .crab::before { content:''; position:absolute; inset:-45% -30%; background:radial-gradient(closest-side,#ff6a4a40,transparent); animation:breathe 3.6s ease-in-out infinite; }
 .crab::after { content:''; position:absolute; bottom:-7%; width:62%; height:9%; border-radius:50%; background:#000000a6; filter:blur(9px); } @keyframes breathe { 50% { transform:scale(1.14); opacity:.72; } }
-.word { margin-top:16px; font-size:40px; } .word span { color:#ffa38d; font-weight:500; } .say { min-height:23px; font-size:16px; } .say.new { animation:say .4s ease backwards; } @keyframes say { from { opacity:0; transform:translateY(6px); } }
+.word { margin-top:16px; font-size:40px; } .say { min-height:23px; font-size:16px; } .say.new { animation:say .4s ease backwards; } @keyframes say { from { opacity:0; transform:translateY(6px); } }
 .line { width:240px; height:4px; margin-top:12px; border-radius:9px; background:#ffffff17; overflow:hidden; } .line i { display:block; height:100%; border-radius:9px; background:linear-gradient(90deg,#d9543a,#ffb08d); }
 .line.wait i { width:38%; animation:slide 1.5s cubic-bezier(.6,.1,.4,.9) infinite; } @keyframes slide { from { transform:translateX(-110%); } to { transform:translateX(275%); } } .line.full i { width:100%; animation:none; transform:none; transition:width .3s; }
 .line.wide { width:min(440px,80vw); height:7px; } .line.wide i { transform-origin:left; transition:transform .3s linear; width:100%; }

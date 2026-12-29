@@ -29,6 +29,16 @@ There are no limits on processor or memory unless the user sets them under **Opt
 
 Changing the setup or updating replaces the container. The old one is kept as `sceneclaw-previous` until the new one works, and comes back if it does not. The launcher cannot delete a volume.
 
+## Updates
+
+A few seconds after opening, and once a day, it asks the registry which image `latest` points to, and compares that fingerprint (digest) with the installed one. This downloads nothing and does not count as a pull.
+
+- **Something new:** an **● Update** entry appears in the menu bar with the version and the size of what is missing, and one message is shown. Nothing is downloaded before **Update** is pressed.
+- **While it downloads**, SceneClaw goes on. If something is still running after that, it asks before it restarts.
+- **A new desktop app** (a newer GitHub release) shows in the same menu, as a link to its page.
+- **Not offered:** updates for an image of your own, or for another tag such as `edge`.
+- **Switch it off:** SceneClaw → Look for updates automatically.
+
 ## Work on it
 
 ```bash
@@ -48,6 +58,7 @@ SCENECLAW_CONFIG_DIR=/path/to/config npm start -- --user-data-dir=/tmp/launcher-
 |---|---|
 | `src/flow.js` | What happens when: start, set up, download, replace, update |
 | `src/docker.js` | Everything it asks of Docker |
+| `src/updates.js` | Is there a newer image, or a newer desktop app? |
 | `src/system.js` | The graphics card, and the help steps for each system |
 | `src/main.js` | Windows, menu, closing |
 | `src/editor.js` | Safety rules for the SceneClaw window |
@@ -88,7 +99,8 @@ git tag v1.2.0
 git push origin v1.2.0
 ```
 
-- **A test version:** a tag with a dash, for example `v1.2.0-beta.1`, is published as a pre-release.
+- **The same tag also builds the Docker image** (`docker-image.yml`) as `1.2.0` and `latest`. Only a version tag moves `latest`, so only then are people offered an update. A push to `main` gives `edge`.
+- **A test version:** a tag with a dash, for example `v1.2.0-beta.1`, is published as a pre-release, and its image does not become `latest`.
 - **Only build, publish nothing:** Actions → Launcher release → Run workflow. The installers are at the bottom of that run's page.
 - **A release is published only when all three systems worked.** Each one also starts the finished program once, to see that it opens.
 - The text on the release page comes from `release-notes.md`; GitHub adds the list of changes.

@@ -17,7 +17,7 @@ export function linuxEntry({ command, icon, env = process.env }) {
   if ((env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').some((d) => d && path.resolve(d) !== path.resolve(own) && fs.existsSync(path.join(d, `applications/${ID}.desktop`)))) {
     if (now !== null) { fs.rmSync(file, { force: true }); fs.rmSync(png, { force: true }); } return 'installed';
   }
-  const entry = ['[Desktop Entry]', 'Type=Application', 'Name=SceneClaw Studio', 'Comment=Make videos with AI agents on a canvas of nodes', `Exec=${command.map(word).join(' ')}`,
+  const entry = ['[Desktop Entry]', 'Type=Application', 'Name=SceneClaw', 'Comment=Make videos with AI agents on a canvas of nodes', `Exec=${command.map(word).join(' ')}`,
     `TryExec=${text(command[0])}`, `Icon=${text(png)}`, 'Terminal=false', 'Categories=AudioVideo;', `StartupWMClass=${ID}`, MARK, ''].join('\n'); // TryExec: the entry hides when the program is deleted
   const image = fs.readFileSync(icon); let same = false; try { same = fs.readFileSync(png).equals(image); } catch { /* none yet */ }
   if (!same) { fs.mkdirSync(path.dirname(png), { recursive: true }); fs.writeFileSync(png, image); }
