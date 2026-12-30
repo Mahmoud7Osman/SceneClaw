@@ -27,7 +27,12 @@
     "artifactName": "SceneClaw-${version}-${os}-${arch}.${ext}",
     "asar": true,
     "npmRebuild": false,
-    "publish": null,
+    "publish": {
+      "provider": "github",
+      "owner": "Mahmoud7Osman",
+      "repo": "SceneClaw"
+    },
+    "detectUpdateChannel": false,
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -63,6 +68,11 @@
       "category": "AudioVideo",
       "synopsis": "Make videos with AI agents on a canvas of nodes",
       "maintainer": "Mahmoud Osman <Mahmoud7Osman@users.noreply.github.com>"
+    },
+    "rpm": {
+      "fpm": [
+        "--rpm-posttrans=scripts/rpm-after.sh"
+      ]
     },
     "win": {
       "target": [
@@ -100,5 +110,8 @@
       }
     }
   },
-  "desktopName": "sceneclaw.desktop"
+  "desktopName": "sceneclaw.desktop",
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
 }

@@ -16,6 +16,7 @@
 //   GET  /webapp/<project>/<node>/api/graph          the Progress Graph tab: the workflow and the state of its latest pass (read-only). ?since=<stamp> answers
 //                                                    { same: true } when nothing changed; ?have=<layoutKey> leaves out the picture the page already has;
 //                                                    ?wait=1 holds the answer until something changes (at most 25 s)
+//   GET  /webapp/<project>/<node>/api/arena          the canvas as SceneClaw Arena builds it (lib/arenacity.js): names, places, wires; ?work=1: only which nodes work now
 //   POST /webapp/<project>/<node>/api/improve        Home page "Suggest Changes" / "Auto Fix" on the whole video (the Video section's whole-video change / frame fix), then optionally a render
 // Every request needs the editor's login when a password is set (lib/auth.js), and carries the node's token: "Authorization: Bearer <token>" or "?reverse_proxy=<token>" (the page's link has it; the old "?token=" still works).
 //
@@ -46,6 +47,7 @@ import zlib from 'node:zlib';
 import { latestVideo } from './placeholders.js';
 import { slug } from './fsx.js';
 import { mountPlayer } from './player.js';
+import { cityOf, workOf } from './arenacity.js';
 import { resolveOutputs, publicOf, outputById } from './weboutputs.js';
 import { streamLive } from './vdesktop/viewer.js';
 import { chatOf, writeChat } from './vdesktop/chatdesk.js';
@@ -367,6 +369,7 @@ export function mountWebapp(app, { auth, receive, json }) {
       const json = JSON.stringify({ ...out, now: Date.now() });
       if (json.length > 8192 && /\bgzip\b/.test(q.headers['accept-encoding'] || '')) { res.set({ 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }); res.type('application/json').send(zlib.gzipSync(json)); } else res.type('application/json').send(json);
     }));
+    app.get(`${base}/api/arena`, auth, gate, wrap((q, res) => { res.set('Cache-Control', 'no-store'); res.json(q.query.work === '1' ? { ok: true, ...workOf(q.webapp.project) } : cityOf(q.webapp.project, q.webapp.node)); }));
     app.post(`${base}/api/graph/node/:step/:action`, auth, gate, json, wrap(async (q, res) => { // the graph's right-click menu: only steps that are in THIS interface's picture
       const g = graphOf(q.params.project, q.params.node); const step = g.nodes.find((n) => n.id === q.params.step);
       if (!step || step.passive) return res.status(404).json({ ok: false, error: 'That step is not part of this workflow (any more).' });

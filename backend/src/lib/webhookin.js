@@ -19,6 +19,7 @@ import { webIO } from './graph.js';
 import { mountWebapp, PREFIX as WEBAPP } from './webapp.js';
 import { signedIn, loginRoutes, sendLoginPage, refuseSignIn } from './auth.js';
 import { receiveUpload } from './mcpfiles.js';
+import { arenaRoutes } from './arena.js';
 import { latestVideo } from './placeholders.js';
 
 import { DEFAULTS, MAX_BYTES, webhookConfig, tokenFor, existingToken, videoLinkKey, baseUrl, directUrl } from './hookcfg.js';
@@ -189,6 +190,7 @@ export function startListener() {
   // Web Interface nodes: the page and its API (webapp.js). Behind the editor's login AND the same token check: the token alone proves little, as the editor
   // shows it to whoever can open it. Checked here and not in the frontend port's proxy, because this port can be reached directly too.
   app.use(`${WEBAPP}/_login`, loginRoutes());
+  app.use(`${WEBAPP}/_arena`, (q, res, next) => (signedIn(q) ? next() : refuseSignIn(res)), arenaRoutes()); // the game behind the logo
   app.use(WEBAPP, (q, res, next) => { // everything under /webapp, so a new route there is behind the login too
     if (signedIn(q)) return next();
     const page = q.method === 'GET' && q.path.match(/^\/[^/]+\/[^/]+(\/player)?(\/)?$/); if (!page) return refuseSignIn(res);

@@ -184,6 +184,7 @@ if [ ! -x node_modules/.bin/electron-builder ] || [ package-lock.json -nt node_m
   note 'Installing'; T=$SECONDS; run npm ci --no-audit --no-fund || failed 'npm could not install the packages.'; ok "installed in $(took $T)"
 else ok 'up to date'; fi
 run npm run --silent prepare-files || failed 'The logo files could not be prepared.'
+MARK="$(node scripts/fingerprint.js)" || die 'The desktop files could not be read.' # what this app is made of: see scripts/fingerprint.js
 
 # ---- 3. tests
 if [ -n "$TESTS" ]; then step 'Tests'; run npm test || failed 'The tests failed, so nothing was built.'; ok 'passed'; fi
@@ -226,7 +227,7 @@ step "Installers, version ${VERSION:-$(node -p "require('./package.json').versio
 export WINEPREFIX="$CACHE/wine" WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' # its own Windows folder, not yours
 make() { # name, then electron-builder's options
   local name="$1" T=$SECONDS try from; shift
-  set -- node_modules/.bin/electron-builder "$@" -c.electronDist="$(native "$CACHE")" --publish never
+  set -- node_modules/.bin/electron-builder "$@" -c.electronDist="$(native "$CACHE")" --publish never -c.extraMetadata.fingerprint="$MARK" -c.releaseInfo.vendor="$MARK"
   has nice && set -- nice -n 10 "$@"
   [ -n "$VERSION" ] && set -- "$@" -c.extraMetadata.version="$VERSION"
   note "Making the $name"
@@ -238,14 +239,21 @@ make() { # name, then electron-builder's options
   done
   bad "$name"; tail -n +"$from" "$LOG" | grep -E '⨯|rror' | head -4 | cut -c1-200 | sed 's/^/        /'; FAILED="${FAILED:+$FAILED, }$name"
 }
-FAILED=''
+# every Linux run writes the same latest-linux.yml, so each one is put aside, and they become one at the end
+LINUXFEED="$OUT/latest-linux.yml" PARTS=''
+keep() { [ -f "$LINUXFEED" ] || return 0; mv "$LINUXFEED" "$OUT/feed-$1.yml"; PARTS="$PARTS $1"; }
+FAILED=''; rm -f "$LINUXFEED" "$OUT"/feed-*.yml
 for t in $WHAT; do case "$t" in
-  appimage) make AppImage --linux AppImage --x64 ;;
-  deb) make deb --linux deb --x64 ;;
-  rpm) make 'rpm (a few minutes)' --linux rpm --x64 ;;
+  appimage) make AppImage --linux AppImage --x64; keep appimage ;;
+  deb) make deb --linux deb --x64; keep deb ;;
+  rpm) make 'rpm (a few minutes)' --linux rpm --x64; keep rpm ;;
   win) make 'Windows setup' --win --x64 ;;
   mac) make 'Mac dmg' --mac ;;
 esac; done
+if [ -n "$PARTS" ] && [ -z "$FAILED" ]; then
+  # shellcheck disable=SC2086
+  (cd "$OUT" && set -- $PARTS && run node ../scripts/feed.js latest-linux.yml $(printf 'feed-%s.yml ' "$@")) || failed 'The update file for Linux could not be made.'
+fi
 
 cd "$OUT" || exit 1
 MADE="$(find . -maxdepth 1 -type f -newer "$START" \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.dmg' \) | sed 's#^\./##' | sort)"

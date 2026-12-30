@@ -104,9 +104,12 @@ export function progressOf(sizes = {}) {
 }
 
 export const freePort = (port, host = '127.0.0.1') => new Promise((r) => { const s = net.createServer(); s.once('error', () => r(false)); s.listen({ port, host, exclusive: true }, () => s.close(() => r(true))); });
+const answers = (port) => new Promise((r) => { const s = net.connect({ port, host: '127.0.0.1' }), end = (v) => { s.destroy(); r(v); }; s.setTimeout(400, () => end(false)); s.once('connect', () => end(true)); s.once('error', () => end(false)); });
+// free on this computer and for the network. Windows: listening for the network, even for a moment, makes its firewall ask the user. There, a program that has the port is found by calling it
+export const portFree = async (port, windows = win) => await freePort(port) && (windows ? !await answers(port) : await freePort(port, '0.0.0.0'));
 const TAKEN_INSIDE = new Set([9897, 9899, 9988]); // used by SceneClaw itself in the container
 export const badPort = (p) => !Number.isInteger(p) || p < 1024 || p > 65535 || TAKEN_INSIDE.has(p);
-export async function nextPort(from = INSIDE_PORT) { for (let p = from; p < from + 400 && p < 65536; p += 10) if (!badPort(p) && await freePort(p) && await freePort(p, '0.0.0.0')) return p; return 0; }
+export async function nextPort(from = INSIDE_PORT) { for (let p = from; p < from + 400 && p < 65536; p += 10) if (!badPort(p) && await portFree(p)) return p; return 0; }
 
 export class Docker {
   constructor(file = findDocker()) { this.file = file; }

@@ -4,9 +4,9 @@
 //   Docker is not ready  → the page with the steps to fix it; it goes on by itself once Docker answers
 // Changing the setup or updating replaces the container: the old one is kept under another name until the new one works. Projects live in volumes, which
 // nothing here can delete.
-import { badPort, freePort, nextPort } from './docker.js';
+import { badPort, nextPort, portFree } from './docker.js';
 import { computer, findGpu, fix, helpFor, MIN_DRIVER } from './system.js';
-import { RELEASES } from './updates.js';
+import { DOWNLOAD, RELEASES } from './updates.js';
 
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const LOGIN_FILE = '/app/backend/src/lib/auth.js'; // an image without it has no login, so it must not be opened to other devices
@@ -18,9 +18,10 @@ const KEPT = 'Your projects, settings and sign-ins are kept. Programs you instal
 
 export class Flow {
   // show(state): draws a page. openHome(url): the editor. images / container: config/*.json. settings: { get(), set(patch) }
-  // updates: updates.js. working(): how many things SceneClaw is doing right now
-  constructor({ updates = null, working = async () => 0, docker, images, container, show, openHome, log = () => {}, vendors = () => [], minimum = 1100, gpuFinder = findGpu }) {
-    Object.assign(this, { updates, working, docker, images, box: container, show, openHome, log, vendors, minimum, gpuFinder }); this.turn = 0; this.busy = null; this.state = {}; this.port = 0;
+  // updates: updates.js. working(): how many things SceneClaw is doing right now. app: the desktop app's own updates (appupdate.js). swapApp(): installs the
+  // downloaded one and starts it, false when the user wants to stay. openLink(url): the browser
+  constructor({ app = null, swapApp = async () => {}, openLink = () => {}, updates = null, working = async () => 0, docker, images, container, show, openHome, log = () => {}, vendors = () => [], minimum = 1100, gpuFinder = findGpu }) {
+    Object.assign(this, { app, swapApp, openLink, both: false, appError: null, updates, working, docker, images, box: container, show, openHome, log, vendors, minimum, gpuFinder }); this.turn = 0; this.busy = null; this.state = {}; this.port = 0;
   }
   get name() { return this.box.name; } get old() { return `${this.box.name}-previous`; }
   // every action gets a turn; an older one that is still waiting for something then stops at its next step
@@ -31,7 +32,7 @@ export class Flow {
   problem(turn, title, text, buttons = [], more = {}) { this.log(`${title}: ${more.details || text}`); this.page(turn, { view: 'problem', title, text, buttons, ...more }); }
 
   async start() {
-    const turn = this.begin(); this.since = Date.now(); this.loading(turn, 'Looking for Docker');
+    const turn = this.begin(); this.both = false; this.since = Date.now(); this.loading(turn, 'Looking for Docker');
     if (!await this.needDocker(turn)) return; const c = await this.find(turn); if (this.gone(turn) || c === undefined) return;
     if (c) return this.startExisting(turn, c); await this.setupPage(turn);
   }
@@ -96,14 +97,14 @@ export class Flow {
     this.page(turn, { view: 'setup', changing: !!changing, computer: computer(this.info), port, gpu: { ...gpu, minDriver: MIN_DRIVER }, bytes, gpuImageMissing: gpuImage.state === 'no', offline: cpuImage.state === 'unknown', emulated: arch === 'arm64' && cpuImage.state === 'yes' && !cpuImage.archs.includes('arm64'),
       choice: changing ? { mode: changing.gpu && ready ? 'gpu' : 'cpu', cpus: changing.cpus, memoryGb: changing.memoryGb, network: changing.network } : { mode: ready ? 'gpu' : 'cpu', cpus: 0, memoryGb: 0, network: false } });
   }
-  async change() { const turn = this.begin(); this.since = Date.now(); this.loading(turn, 'Looking at your setup'); if (!await this.needDocker(turn)) return; const c = await this.find(turn); if (this.gone(turn) || c === undefined) return; this.current = c; await this.setupPage(turn, c); }
+  async change() { const turn = this.begin(); this.both = false; this.since = Date.now(); this.loading(turn, 'Looking at your setup'); if (!await this.needDocker(turn)) return; const c = await this.find(turn); if (this.gone(turn) || c === undefined) return; this.current = c; await this.setupPage(turn, c); }
 
   // choice: { mode: 'gpu' | 'cpu', port, cpus, memoryGb, network, password }. Returns a message when the choice itself is wrong
   async install(choice) {
     const port = Number(choice.port), mine = this.current?.running && this.current.port === port;
-    if (badPort(port)) return 'Choose a port between 1024 and 65535 (not 9897, 9899 or 9988).'; if (!mine && !(await freePort(port) && await freePort(port, '0.0.0.0'))) return `Port ${port} is used by another program.`;
+    if (badPort(port)) return 'Choose a port between 1024 and 65535 (not 9897, 9899 or 9988).'; if (!mine && !await portFree(port)) return `Port ${port} is used by another program.`;
     const had = this.current?.network; if (choice.network && (choice.password || !had) && String(choice.password || '').length < 8) return 'Other devices need a password: use at least 8 characters.';
-    const turn = this.begin(); this.since = Date.now(); this.last = choice; await this.make(turn, { ...choice, port }); return '';
+    const turn = this.begin(); this.both = false; this.since = Date.now(); this.last = choice; await this.make(turn, { ...choice, port }); return '';
   }
   // the image for a choice, downloaded. { image, platform, note } or null (a page explains why)
   async fetchImage(turn, mode) {
@@ -135,7 +136,9 @@ export class Flow {
     try { await this.docker.create(next); } catch (e) { await this.back(before); return this.gone(turn) ? null : this.startFailed(turn, e, { ...next, name: this.name }); }
     if (!await this.ready(turn, next.port, this.name)) { if (before && !this.gone(turn)) { const shown = this.state; await this.back(before); this.page(turn, { ...shown, title: `${shown.title}. Your old setup is back`, buttons: [['start', 'Open the old setup', 'main']] }); } return; }
     if (choice.network && choice.password) { const r = await this.docker.run(['exec', '-i', this.name, ...setupCommand], { input: `${choice.password}\n${choice.password}\n` }); if (!r.ok) return this.problem(turn, 'The password could not be saved', 'Nobody can sign in from another device until one is set. Set it in the editor: Settings → Login.', [['start', 'Open SceneClaw', 'main']], { details: (r.err || r.out).trim() }); }
-    this.last = null; if (before) await this.docker.remove(this.old).catch((e) => this.log(`Could not remove ${this.old}: ${e.message}`)); this.current = await this.docker.inspect(this.name).catch(() => null); await this.home(turn, next.port, { fresh: !before, reload: true });
+    this.last = null; if (before) await this.docker.remove(this.old).catch((e) => this.log(`Could not remove ${this.old}: ${e.message}`)); this.current = await this.docker.inspect(this.name).catch(() => null);
+    if (this.both && !this.gone(turn)) { this.both = false; return this.appError ? this.byHand(turn, this.appError) : this.swap(turn); } // the desktop app is new too: the window opens once, with both
+    await this.home(turn, next.port, { fresh: !before, reload: true });
   }
   async aside(c) { if (await this.docker.inspect(this.old)) await this.docker.remove(this.old); if (c.running) await this.docker.stop(c.name); await this.docker.rename(c.name, this.old); }
   // a new container that does not work goes away, and the old one returns
@@ -150,10 +153,11 @@ export class Flow {
     try { const u = await this.updates.look({ docker: this.docker, container: c, images: c.gpu ? [this.images['gpu-enabled'], this.images['cpu-only']] : [this.images['cpu-only']], arch: this.info?.arch }); return u.state === 'unknown' ? null : u; } catch (e) { this.log(`Looking for updates: ${e.message}`); return null; }
   }
   async update() {
-    this.seen = null; const turn = this.begin(); this.since = Date.now(); this.loading(turn, 'Looking for a new version'); if (!await this.needDocker(turn)) return; const c = await this.find(turn); if (this.gone(turn) || c === undefined) return; if (!c) return this.setupPage(turn); this.current = c;
-    const u = await this.look(c); if (this.gone(turn)) return; const newest = () => this.problem(turn, 'You have the newest version', 'There is nothing to update.', [['start', 'Back to SceneClaw', 'main']], { good: true });
-    if (u?.state === 'same') return newest();
-    if (u) return this.problem(turn, u.version ? `SceneClaw ${u.version} is available` : 'A new version is available', `${u.have ? `You have ${u.have}. ` : ''}${u.bytes ? `The download is about ${sizeText(u.bytes)}. ` : ''}You can go on working while it downloads; then SceneClaw restarts. ${KEPT}`,
+    this.seen = null; const turn = this.begin(); this.both = false; this.since = Date.now(); this.loading(turn, 'Looking for a new version'); if (!await this.needDocker(turn)) return; const c = await this.find(turn); if (this.gone(turn) || c === undefined) return; if (!c) return this.setupPage(turn); this.current = c;
+    const [u, a] = await Promise.all([this.look(c), this.app?.look()]); if (this.gone(turn)) return; const newest = () => this.problem(turn, 'You have the newest version', 'There is nothing to update.', [['start', 'Back to SceneClaw', 'main']], { good: true });
+    if (a && u?.state !== 'new') return this.offerApp(turn, a); if (u?.state === 'same') return newest(); this.both = !!a && a.stage !== 'manual'; this.appError = null;
+    const also = !a ? '' : this.both ? ` The desktop app is updated too${this.appCost(a)}.${this.app.asksPassword ? ' Your computer asks for your password for it.' : ''}` : ' There is a new desktop app as well: get it with “● Update” in the menu bar.';
+    if (u) return this.problem(turn, u.version ? `SceneClaw ${u.version} is available` : 'A new version is available', `${u.have ? `You have ${u.have}. ` : ''}${u.bytes ? `The download is about ${sizeText(u.bytes)}. ` : ''}You can go on working while it downloads; then SceneClaw restarts. ${KEPT}${also}`,
       [['get', 'Update', 'main'], ['start', 'Later']], { good: true, link: u.version ? ['What is new', `${RELEASES}/tag/v${u.version}`] : undefined });
     // it cannot be told from here: download it and compare
     const got = await this.fetchImage(turn, c.gpu ? 'gpu' : 'cpu'); if (!got) return; const id = await this.docker.imageId(got.image); if (this.gone(turn)) return;
@@ -163,15 +167,39 @@ export class Flow {
   // the Update button: download, then restart with it. Work that is still running is never stopped without asking
   async get() {
     const turn = this.begin(); this.since = Date.now(); this.last = null; if (!this.current) this.current = await this.find(turn); if (this.gone(turn) || !this.current) return;
-    const got = await this.fetchImage(turn, this.current.gpu ? 'gpu' : 'cpu'); if (!got) return; const n = await this.working().catch(() => 0); if (this.gone(turn)) return;
+    const got = await this.fetchImage(turn, this.current.gpu ? 'gpu' : 'cpu'); if (!got) return; if (this.both) { this.appError = null; try { await this.fetchApp(turn); } catch (e) { this.appError = e; } if (this.gone(turn)) return; } const n = await this.working().catch(() => 0); if (this.gone(turn)) return;
     if (n) return this.problem(turn, 'The new version is downloaded', `SceneClaw is working on ${n === 1 ? 'something' : `${n} things`} right now, and restarting ends that. You can also restart later: SceneClaw → Check for updates.`, [['replace', 'Restart now', 'main'], ['start', 'Later']], { good: true });
     await this.make(turn, this.same(), got);
+  }
+  // the desktop app itself. Its container goes on while it is replaced, so running work is not touched
+  appCost(a) { return a.stage === 'ready' ? ' (it is already downloaded)' : a.bytes ? ` (at most ${sizeText(a.bytes)})` : ''; }
+  offerApp(turn, a) {
+    const has = `You have ${this.app.version}. `; if (a.stage === 'manual') return this.problem(turn, `The desktop app ${a.version} is available`, `${has}Download it and install it over the old one. Your projects and settings are kept.`, [['site', 'Open the download page', 'main'], ['start', 'Later']], { good: true });
+    this.problem(turn, `The desktop app ${a.version} is available`, `${has}${a.stage === 'ready' ? 'The new one is already downloaded. ' : a.bytes ? `The download is at most ${sizeText(a.bytes)}. ` : ''}This window closes and opens again; work that is running goes on.${this.app.asksPassword ? ' Your computer asks for your password.' : ''}`, [['app', 'Update', 'main'], ['start', 'Later']], { good: true, link: ['What is new', `${RELEASES}/tag/v${a.version}`] });
+  }
+  async updateApp() {
+    const turn = this.begin(); this.both = false; this.since = Date.now(); this.loading(turn, 'Looking for a new version'); const a = await this.app.look(); if (this.gone(turn)) return; if (!a) return this.start(); if (a.stage === 'manual') return this.offerApp(turn, a);
+    try { await this.fetchApp(turn); } catch (e) { return this.byHand(turn, e); } if (!this.gone(turn)) await this.swap(turn);
+  }
+  async fetchApp(turn) {
+    let last = 0; const page = (p) => ({ view: 'download', what: 'app', begun: false, part: 0, down: 0, total: 0, ...p }); if (this.app.found?.stage !== 'ready') this.page(turn, page());
+    await this.app.download((p) => { if (Date.now() - last > 200) { last = Date.now(); this.page(turn, page(p)); } });
+  }
+  async swap(turn) {
+    this.loading(turn, this.app.asksPassword ? 'Your computer asks for your password. After that it takes a moment' : 'Installing the new desktop app');
+    try { if (await this.swapApp() === false) await this.start(); } catch (e) {
+      if (!e.cancelled) return this.byHand(turn, e); this.problem(turn, 'The desktop app was not updated', 'It needs your password, because it is installed for the whole computer. You can go on with the old one.', [['app', 'Try again', 'main'], ['start', 'Later']], { good: true });
+    }
+  }
+  byHand(turn, e) {
+    if (this.gone(turn)) return; this.openLink(DOWNLOAD);
+    this.problem(turn, 'The desktop app could not update itself', 'The download page is open in your browser. Install the new one from there, over the old one. Your projects and settings are kept.', [['start', 'Back to SceneClaw', 'main'], ['site', 'Open the download page']], { details: e.message });
   }
   same() { const c = this.current; return { mode: c.gpu ? 'gpu' : 'cpu', port: c.port || this.box.port, cpus: c.cpus, memoryGb: c.memoryGb, network: c.network }; }
 
   async act(id) { // a button on a problem page
     const turnTo = async (choice) => { const turn = this.begin(); this.since = Date.now(); if (!this.current) this.current = await this.find(turn); if (!this.gone(turn) && this.current !== undefined) await this.make(turn, choice); };
-    if (id === 'start') return this.start(); if (id === 'setup') return this.change(); if (id === 'again') return this.last ? turnTo(this.last) : this.update(); if (id === 'replace') return turnTo(this.same()); if (id === 'get') return this.get();
+    if (id === 'start') return this.start(); if (id === 'setup') return this.change(); if (id === 'again') return this.last ? turnTo(this.last) : this.update(); if (id === 'replace') return turnTo(this.same()); if (id === 'get') return this.get(); if (id === 'app') return this.updateApp(); if (id === 'site') { this.openLink(DOWNLOAD); return this.start(); }
     const base = this.last || (this.current ? this.same() : { mode: 'cpu', port: this.box.port });
     if (id === 'no-gpu') return turnTo({ ...base, mode: 'cpu' }); if (id === 'only-me') return turnTo({ ...base, network: false, password: '' }); if (id.startsWith('port:')) return turnTo({ ...base, port: Number(id.slice(5)) });
     if (id === 'cancel') { const setup = !this.current; this.begin(); return setup ? this.change() : this.start(); }

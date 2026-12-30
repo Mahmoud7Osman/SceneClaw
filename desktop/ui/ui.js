@@ -31,13 +31,13 @@ const pages = {
   },
   download(s) {
     level = s.part;
-    if (view !== 'download') {
-      live = { num: el('div', { class: 'num' }), bar: el('i'), text: el('p', { class: 'fine' }) };
-      page.replaceChildren(el('div', { class: 'in center' }, drawCrab(210, 'watching'), el('h1', { style: 'margin-top:14px' }, 'Downloading SceneClaw'), live.num, el('div', { class: 'line wide', role: 'progressbar', 'aria-label': 'Download' }, live.bar), live.text,
-        s.note === 'standard' && el('p', { class: 'fine' }, 'The graphics card version is not published yet, so this is the standard one, with access to your card.'), el('p', { class: 'fine' }, 'You only wait for this once. If it is interrupted, it continues where it stopped.'), buttons([['cancel', 'Cancel']])));
+    if (view !== 'download' || live.what !== s.what) {
+      live = { what: s.what, num: el('div', { class: 'num' }), bar: el('i'), text: el('p', { class: 'fine' }) };
+      page.replaceChildren(el('div', { class: 'in center' }, drawCrab(210, 'watching'), el('h1', { style: 'margin-top:14px' }, s.what === 'app' ? 'Downloading the desktop app' : 'Downloading SceneClaw'), live.num, el('div', { class: 'line wide', role: 'progressbar', 'aria-label': 'Download' }, live.bar), live.text,
+        s.note === 'standard' && el('p', { class: 'fine' }, 'The graphics card version is not published yet, so this is the standard one, with access to your card.'), el('p', { class: 'fine' }, s.what === 'app' ? 'SceneClaw closes and opens again when it is done.' : 'You only wait for this once. If it is interrupted, it continues where it stopped.'), buttons([['cancel', 'Cancel']])));
     }
     const pct = Math.min(99, Math.floor(s.part * 100)); live.num.replaceChildren(String(pct), el('small', {}, '%')); live.bar.style.transform = `scaleX(${Math.max(.01, s.part)})`; live.bar.parentNode.setAttribute('aria-valuenow', pct);
-    live.text.textContent = !s.begun ? (s.slow ? 'Docker Hub does not answer yet. Check your internet connection. If this lasts, restart Docker and try again.' : 'Waiting for Docker Hub') : s.unpacking ? 'Unpacking' : s.total ? [`${some(s.down)} of ${some(s.total)}`, left(s.down, s.total)].filter(Boolean).join(' · ') : s.down > 1e6 ? `${some(s.down)} so far` : 'Asking Docker Hub';
+    live.text.textContent = s.what === 'app' ? (s.begun ? [`${some(s.down)} of ${some(s.total)}`, left(s.down, s.total)].filter(Boolean).join(' · ') : 'Asking for the new version') : !s.begun ? (s.slow ? 'Docker Hub does not answer yet. Check your internet connection. If this lasts, restart Docker and try again.' : 'Waiting for Docker Hub') : s.unpacking ? 'Unpacking' : s.total ? [`${some(s.down)} of ${some(s.total)}`, left(s.down, s.total)].filter(Boolean).join(' · ') : s.down > 1e6 ? `${some(s.down)} so far` : 'Asking Docker Hub';
   },
   docker(s) {
     const icon = { ok: '✓', unknown: '?' };

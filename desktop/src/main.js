@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Docker } from './docker.js';
 import { Flow, sizeText } from './flow.js';
-import { newerVersion, RELEASES, Updates } from './updates.js';
+import { DOWNLOAD, RELEASES, Updates } from './updates.js';
+import { AppUpdate, installedAs } from './appupdate.js';
 import { openEditor, protect, runningWork } from './editor.js';
 import { ClaudeLogin } from './claude.js';
 import { linuxEntry } from './linux-entry.js';
@@ -72,7 +73,11 @@ async function boot() {
     menu(); if (fresh) login.offer(editor); setTimeout(() => lookQuietly(true), 6000);
   };
   const updates = new Updates({ fetch: (u, o) => net.fetch(u, { ...o, credentials: 'omit' }), log }); // net.fetch: with this computer's proxy settings
-  const flow = new Flow({ updates, working: () => runningWork(url, editor), docker, images, container, show, openHome, log, vendors: async () => { try { return ((await app.getGPUInfo('basic')).gpuDevice || []).map((d) => d.vendorId); } catch { return []; } } });
+  // the desktop app's own updates. SceneClaw's container goes on while the app is replaced
+  const kind = installedAs({ packaged: app.isPackaged }); let engine = null; if (kind) try { engine = (await import('electron-updater')).default.autoUpdater; } catch (e) { log(`The updater did not load: ${e.message}`); }
+  const self = new AppUpdate({ version: app.getVersion(), made: JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).fingerprint, kind, engine, latest: () => updates.app(), settings, log, changed: () => menu() });
+  const swapApp = async () => { if (editor && !await editor.mayClose()) return false; if (editor) editor.lost = true; await self.install(); quitting = true; flow.begin(); app.quit(); return true; };
+  const flow = new Flow({ app: self, swapApp, openLink: (u) => shell.openExternal(u), updates, working: () => runningWork(url, editor), docker, images, container, show, openHome, log, vendors: async () => { try { return ((await app.getGPUInfo('basic')).gpuDevice || []).map((d) => d.vendorId); } catch { return []; } } });
   const login = new ClaudeLogin({ docker, name: container.name, ui: 'launcher://ui/claude.html', preload: path.join(root, 'src/claude-preload.cjs'), icon: ICON, bg: BG, log });
 
   // ---- leaving: stop SceneClaw, or let it go on ----
@@ -88,7 +93,7 @@ async function boot() {
         if (r.response === 2) return; what = r.response === 0 ? 'stop' : 'keep'; if (r.checkboxChecked) settings.set({ onQuit: what });
       }
       if (editor && !await editor.mayClose()) return;
-      quitting = true; editor?.hide(); flow.begin(); if (what === 'stop') await docker.stop(container.name).catch((e) => log(`Stopping failed: ${e.message}`)); app.quit();
+      quitting = true; editor?.hide(); flow.begin(); if (what === 'stop') await docker.stop(container.name).catch((e) => log(`Stopping failed: ${e.message}`)); await self.atQuit(); app.quit();
     } finally { asking = false; }
   }
   app.on('before-quit', (e) => { if (!quitting && editor) { e.preventDefault(); leave(); } });
@@ -105,24 +110,31 @@ async function boot() {
   ipcMain.handle('link', guard((u) => { if (/^https:\/\//.test(u)) shell.openExternal(u); }));
   login.listen(ipcMain, fromUi);
 
-  // ---- updates: asked quietly after opening and once a day. A new one shows as an entry in the menu bar, and once as a message ----
-  let found = null, newApp = '', looked = 0;
+  // ---- updates: asked quietly after opening and once a day. A new one shows as an entry in the menu bar, and once as a message. A new desktop app is
+  // downloaded right away: closing the program puts it in place, or the entry in the menu does (always on systems that ask for a password) ----
+  let found = null, looked = 0;
   async function lookQuietly(now) {
-    if (quitting || !editor || settings.get().noUpdateChecks || (!now && Date.now() - looked < 23 * 3600e3)) return; looked = Date.now();
-    const [u, v] = await Promise.all([flow.look(), updates.app().catch((e) => { log(`Looking for a new desktop app: ${e.message}`); return ''; })]); if (quitting || !editor) return;
-    if (u) found = u.state === 'new' ? u : null; if (v) newApp = newerVersion(v, app.getVersion()) ? v : ''; menu();
+    if (quitting || settings.get().noUpdateChecks || (!now && Date.now() - looked < 23 * 3600e3)) return; looked = Date.now();
+    const [u] = await Promise.all([editor ? flow.look() : null, self.look()]); if (quitting || settings.get().noUpdateChecks) return;
+    if (u) found = u.state === 'new' ? u : null; menu(); if (self.found?.stage === 'new') self.download().then(appReady, (e) => log(`The new desktop app was not downloaded: ${e.message}`));
     if (found && settings.get().told !== found.digest && Notification.isSupported()) { settings.set({ told: found.digest }); const n = new Notification({ title: found.version ? `SceneClaw ${found.version} is available` : 'A new SceneClaw version is available', body: 'Click to see it, or open “Update” in the menu bar.', icon: ICON }); n.on('click', guardMenu(() => flow.update())); n.show(); }
   }
-  setInterval(() => lookQuietly(false), 3600e3);
+  function appReady() {
+    const v = self.found?.version; if (!v || found || quitting || settings.get().toldApp === v || !Notification.isSupported()) return; settings.set({ toldApp: v });
+    const n = new Notification({ title: `The desktop app ${v} is ready`, body: self.asksPassword ? 'Click to install it, or open “Update” in the menu bar.' : 'You get it the next time you open SceneClaw. Click to restart now.', icon: ICON }); n.on('click', guardMenu(() => flow.updateApp())); n.show();
+  }
+  setInterval(() => lookQuietly(false), 3600e3); setTimeout(() => { if (!looked) lookQuietly(true); }, 20000); // also when Docker is missing: the new app may be what helps
+  const last = self.before(); if (last && !last.ok && last.asked) shell.openExternal(DOWNLOAD);
 
   // ---- the menu ----
   function menu() {
     const mac = process.platform === 'darwin', on = !!editor, go = (label, click, more = {}) => ({ label, click: guardMenu(click), enabled: on, ...more });
     const mine = [go('Home', () => editor.loadURL(url), { accelerator: 'CmdOrCtrl+Shift+H' }), go('Open in my browser', () => shell.openExternal(url)), { type: 'separator' }, go('Sign in to Claude…', () => login.open(editor)), go('Change setup…', () => flow.change()), go('Check for updates…', () => flow.update()),
-      { label: 'Look for updates automatically', type: 'checkbox', checked: !settings.get().noUpdateChecks, click: (i) => { settings.set({ noUpdateChecks: !i.checked }); if (i.checked) lookQuietly(true); else { found = null; newApp = ''; menu(); } } }, { type: 'separator' },
+      { label: 'Look for updates automatically', type: 'checkbox', checked: !settings.get().noUpdateChecks, click: (i) => { settings.set({ noUpdateChecks: !i.checked }); if (i.checked) lookQuietly(true); else { found = null; self.set(null); } } }, { type: 'separator' },
       go('Restart SceneClaw', restart), { label: 'Show the log', click: () => shell.showItemInFolder(logFile) }, { label: 'Ask what to do when I close the window', enabled: !!settings.get().onQuit, click: () => { settings.set({ onQuit: '' }); menu(); } }, { type: 'separator' }, mac ? { role: 'hide' } : null, { role: 'quit' }].filter(Boolean);
-    const news = [found && go(`Update SceneClaw${found.version ? ` to ${found.version}` : ''}…${found.bytes ? ` (${sizeText(found.bytes)})` : ''}`, () => flow.update()), found?.version && { label: 'What is new', click: () => shell.openExternal(`${RELEASES}/tag/v${found.version}`) },
-      newApp && { label: `Get the new desktop app (${newApp})`, click: () => shell.openExternal(`${RELEASES}/tag/v${newApp}`) }].filter(Boolean);
+    const a = self.found, news = [found && go(`Update SceneClaw${found.version ? ` to ${found.version}` : ''}…${found.bytes ? ` (${sizeText(found.bytes)})` : ''}`, () => flow.update()), found?.version && { label: 'What is new', click: () => shell.openExternal(`${RELEASES}/tag/v${found.version}`) },
+      a && !(found && a.stage !== 'manual') && { manual: { label: `Get the new desktop app (${a.version})`, click: () => shell.openExternal(DOWNLOAD) }, loading: { label: `Downloading the new desktop app (${a.version})…`, enabled: false }, // together with SceneClaw's own update, that entry does both
+        new: { label: `Update the desktop app to ${a.version}…`, click: guardMenu(() => flow.updateApp()) }, ready: { label: self.asksPassword ? `Install the new desktop app (${a.version})…` : `Restart to update the desktop app (${a.version})`, click: guardMenu(() => flow.updateApp()) } }[a.stage]].filter(Boolean);
     Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'SceneClaw', submenu: mine }, { role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }, { role: 'windowMenu' }, ...(news.length ? [{ label: '● Update', submenu: news }] : [])]));
   }
   const guardMenu = (fn) => async () => { try { await fn(); } catch (e) { log(e.stack); dialog.showErrorBox('SceneClaw', e.message); } };
@@ -138,5 +150,5 @@ async function boot() {
     flow.problem(flow.begin(), 'SceneClaw stopped', 'It was stopped outside this window, or Docker was closed. Your projects are safe.', [['start', 'Start it again', 'main']]);
   }, 10000);
 
-  log(`Launcher ${app.getVersion()} on ${process.platform} ${process.arch}. Docker: ${docker.file || 'not found'}`); menu(); launcherWindow(); await flow.start();
+  log(`Launcher ${app.getVersion()} on ${process.platform} ${process.arch}${kind ? ` (${kind})` : ''}. Docker: ${docker.file || 'not found'}`); menu(); launcherWindow(); await flow.start();
 }

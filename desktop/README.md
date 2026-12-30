@@ -35,9 +35,24 @@ A few seconds after opening, and once a day, it asks the registry which image `l
 
 - **Something new:** an **● Update** entry appears in the menu bar with the version and the size of what is missing, and one message is shown. Nothing is downloaded before **Update** is pressed.
 - **While it downloads**, SceneClaw goes on. If something is still running after that, it asks before it restarts.
-- **A new desktop app** (a newer GitHub release) shows in the same menu, as a link to its page.
 - **Not offered:** updates for an image of your own, or for another tag such as `edge`.
 - **Switch it off:** SceneClaw → Look for updates automatically.
+
+### The desktop app itself
+
+At the same moment it looks for a newer GitHub release and downloads its own update quietly, mostly only the changed parts.
+
+| Installed as | What happens then |
+|---|---|
+| Windows | **● Update → Restart to update**, or by itself when SceneClaw is closed. The setup shows its progress and asks nothing |
+| AppImage | The same. The file keeps its place and its name |
+| deb, rpm | **● Update → Install**. The system asks for the password, then `apt`, `dnf` or `zypper` installs it |
+| Mac | The menu opens <https://sceneclaw.org/#download>. A Mac only updates apps that Apple signed off, and this one is not |
+
+- **When it does not work** (no space, a folder it may not write to, a damaged download), the old app stays as it is and the same download page opens.
+- **Every release has a new version, but not always a new desktop app.** `build.sh` puts a fingerprint of the launcher's files into the release, and an app with the same fingerprint is not offered.
+- **It works from the first version that has it.** 0.1.0 and 0.1.1 have to be replaced by hand once.
+- **The release needs `latest.yml` and `latest-linux.yml`.** `build.sh` makes them; without them the app falls back to the download page.
 
 ## Work on it
 
@@ -59,12 +74,15 @@ SCENECLAW_CONFIG_DIR=/path/to/config npm start -- --user-data-dir=/tmp/launcher-
 | `src/flow.js` | What happens when: start, set up, download, replace, update |
 | `src/docker.js` | Everything it asks of Docker |
 | `src/updates.js` | Is there a newer image, or a newer desktop app? |
+| `src/appupdate.js` | The desktop app updates itself |
 | `src/system.js` | The graphics card, and the help steps for each system |
 | `src/main.js` | Windows, menu, closing |
 | `src/editor.js` | Safety rules for the SceneClaw window |
 | `src/claude.js` | Signing in to Claude without a terminal |
 | `src/linux-entry.js` | The icon in Linux docks: an app entry for the AppImage and `npm start` |
 | `ui/` | The launcher's pages |
+| `build/installer.nsh` | Windows setup: an update skips its questions |
+| `scripts/` | Used by `build.sh`: the fingerprint, the update files, and the end of an rpm update |
 
 The SceneClaw window shows web pages and agent output, so it has no access to Docker or to the launcher. The only thing it gets is a working `prompt()`, which Electron lacks.
 
@@ -86,7 +104,7 @@ It checks this computer, installs what is missing (it asks before using `sudo`),
 | Mac | dmg, and the Windows setup |
 | Windows (in Git Bash) | the Windows setup |
 
-The installers hold only the launcher, so they are only needed again when something in `desktop/` changes. They are not signed yet, so Windows and macOS warn before opening them.
+The installers hold only the launcher, so they are only needed again when something in `desktop/` changes. A file `latest.yml` (Windows) or `latest-linux.yml` tells installed apps about them. They are not signed yet, so Windows and macOS warn before opening them.
 
 The app icons in `build/` come from `frontend/public/logo.svg`. When the logo changes, they are made again by themselves if Inkscape is installed; commit them.
 

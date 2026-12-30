@@ -60,6 +60,9 @@ jobs:
             desktop/release/SceneClaw-*.rpm
             desktop/release/SceneClaw-*.exe
             desktop/release/SceneClaw-*.dmg
+            desktop/release/SceneClaw-*.exe.blockmap
+            desktop/release/latest.yml
+            desktop/release/latest-linux.yml
 
   release:
     # Only when all three systems worked, so a release is never half complete
@@ -82,9 +85,11 @@ jobs:
           merge-multiple: true
           path: files
 
-      - name: Checksums
+      - name: Checksums, and the files installed apps look at for updates
         working-directory: files
-        run: sha256sum SceneClaw-* | tee SHA256SUMS.txt
+        run: |
+          sha256sum SceneClaw-* | tee SHA256SUMS.txt
+          for f in latest.yml latest-linux.yml; do test -s "$f" || { echo "$f is missing: installed apps could not update themselves"; exit 1; }; done
 
       - name: Publish
         run: |

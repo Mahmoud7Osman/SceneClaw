@@ -3,7 +3,7 @@
 // descriptions read, once, for the version and the size of what is missing here. Nothing about this computer is sent.
 import { tagged } from './docker.js';
 
-export const RELEASES = 'https://github.com/Mahmoud7Osman/SceneClaw/releases';
+export const RELEASES = 'https://github.com/Mahmoud7Osman/SceneClaw/releases', DOWNLOAD = 'https://sceneclaw.org/#download'; // DOWNLOAD: where people get the desktop app
 const INDEX = ['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'], ONE = ['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'];
 
 // "user/name:tag" -> where to ask. null: fixed to one digest, so there is never an update
@@ -48,6 +48,6 @@ export class Updates {
     let about = null; try { about = await this.about(image, digest, arch); } catch (e) { this.log(`About the new image: ${e.message}`); }
     return { state: 'new', image, digest, have, version: about?.version || '', bytes: about ? about.layers.filter((l) => !here.layers.includes(l.id)).reduce((n, l) => n + l.size, 0) : 0 };
   }
-  // the newest version of the desktop app itself, from the address GitHub's "latest release" leads to
+  // the newest version of the desktop app, from the address GitHub's "latest release" leads to. Only for who cannot update itself (appupdate.js)
   async app() { const r = await this.fetch(`${RELEASES}/latest`, { method: 'HEAD', signal: AbortSignal.timeout(15000) }); return plainVersion(decodeURIComponent(/\/releases\/tag\/([^/?#]+)/.exec(r.url)?.[1] || '')); }
 }

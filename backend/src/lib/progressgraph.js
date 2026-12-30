@@ -76,6 +76,10 @@ export function recordFire(pid, edges) {
     save(pid); touched(pid);
   } catch { /* the picture must never break the engine */ }
 }
+// the nodes that work right now, and how the last run of the others ended (the city of SceneClaw Arena)
+export function nodeRuns(pid, startId) {
+  const out = {}; try { for (const [id, x] of Object.entries(load(pid).nodes)) { const s = x.status === 'running' ? (isLive(x.runId) ? 'running' : 'stopped') : x.status === 'failed' ? 'failed' : x.status === 'cancelled' ? 'stopped' : x.status === 'done' ? 'done' : ''; const to = id === '$start' ? startId : id; if (s && to) out[to] = s; } } catch { /* nothing ran yet */ } return out;
+}
 // the project was deleted: drop everything kept for it
 export function forget(pid) { traces.delete(pid); dirty.delete(pid); for (const m of [memo, structs]) for (const k of m.keys()) if (k.startsWith(pid + '|')) m.delete(k); }
 

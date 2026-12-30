@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
-import { badPort, describe, meaning, progressOf, runArgs, tagged } from '../src/docker.js';
+import net from 'node:net';
+import { badPort, describe, meaning, portFree, progressOf, runArgs, tagged } from '../src/docker.js';
 import { Flow } from '../src/flow.js';
 import { dockerHelp, judgeGpu, parseSmi } from '../src/system.js';
 
@@ -34,7 +35,11 @@ test('the graphics card', () => {
 test('the Docker page names what is missing', () => {
   const st = (o) => dockerHelp({ platform: 'win32', problem: 'missing', ...o }).steps.map((s) => s.state).join(' ');
   assert.equal(st({ facts: { build: 26100, virtualization: true, wsl: '2.6.1', home: 'C:\\x' } }), 'ok ok ok ok todo'); assert.equal(st({ facts: { build: 19041, virtualization: false, wsl: '2.0.9' } }), 'todo todo todo todo todo'); assert.equal(st({}), 'unknown unknown todo todo todo');
+  const inside = dockerHelp({ platform: 'win32', problem: 'missing', facts: { build: 26200, guest: true } }).steps[1]; assert.equal(inside.state, 'unknown'); assert.match(inside.text, /nested/); assert.equal(inside.link, undefined);
   for (const platform of ['win32', 'darwin', 'linux']) for (const problem of ['missing', 'stopped', 'denied', 'windows-containers']) { const h = dockerHelp({ platform, problem }); assert.ok(h.title && h.steps.length, `${platform} ${problem}`); }
+});
+test('a port that is used is not offered, also the Windows way', async () => {
+  const s = net.createServer((c) => c.destroy()); await new Promise((r) => s.listen(0, '127.0.0.1', r)); const { port } = s.address(); for (const w of [true, false]) assert.equal(await portFree(port, w), false); await new Promise((r) => s.close(r)); for (const w of [true, false]) assert.equal(await portFree(port, w), true);
 });
 test('images.json has both images', () => { const i = JSON.parse(fs.readFileSync(new URL('../config/images.json', import.meta.url))); assert.ok(i['gpu-enabled'] && i['cpu-only']); });
 
@@ -121,4 +126,78 @@ test('Linux: a dock finds the icon, an installed entry wins, and an entry of the
   assert.equal(go('/a b/100% $x.AppImage'), 'there'); assert.equal(go('/moved.AppImage'), 'added');
   writeFileSync(join(t, 'sys/applications/sceneclaw.desktop'), ''); assert.equal(go('/x'), 'installed'); assert.ok(!existsSync(file));
   writeFileSync(file, 'mine'); assert.equal(go('/x'), 'yours'); assert.equal(readFileSync(file, 'utf8'), 'mine'); rmSync(t, { recursive: true });
+});
+
+// ---- the desktop app's own updates ----
+const { AppUpdate, installedAs, installPackage, packageCommand, replaceFile, startAfter } = await import('../src/appupdate.js');
+const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, statSync, chmodSync, symlinkSync, readdirSync } = fs, { tmpdir } = await import('node:os'), { join } = await import('node:path'), { EventEmitter } = await import('node:events');
+const posix = { skip: process.platform === 'win32' }, folder = () => mkdtempSync(join(tmpdir(), 'sc-upd-'));
+// a pretend electron-updater. info: what the release says; fail: which step does not work
+function engine({ version = '0.2.0', vendor = 'app-new', files = ['a.AppImage', 'a.deb', 'a.rpm', 'a.exe'], newer = true, fail = '' } = {}) {
+  const e = new EventEmitter(); return Object.assign(e, { log: [], async checkForUpdates() { e.log.push('look'); if (fail === 'look') throw new Error('no latest.yml'); return { isUpdateAvailable: newer, updateInfo: { version, vendor, files: files.map((url) => ({ url, size: 9e7 })) } }; },
+    async downloadUpdate() { e.log.push('download'); await new Promise((r) => { setTimeout(r, 5); }); if (fail === 'download') { e.emit('error', new Error('x')); throw new Error('sha512 checksum mismatch'); } e.emit('download-progress', { percent: 50, transferred: 45e6, total: 9e7 }); return ['/dl/new']; }, install(silent, again) { e.log.push(`install silent=${silent} again=${again}`); return fail !== 'install'; } });
+}
+function self(kind, o = {}, more = {}) {
+  let saved = { ...more.saved }; const did = [], g = engine(o), settings = { get: () => saved, set: (p) => { saved = { ...saved, ...p }; } };
+  const a = new AppUpdate({ version: '0.1.0', made: 'app-old', kind, engine: g, latest: async () => more.latest ?? '0.2.0', settings, program: '/opt/SceneClaw/sceneclaw', args: ['--x'], env: { APPIMAGE: '/home/me/SC.AppImage' },
+    tools: { installPackage: async (k, f) => { did.push(`${k} ${f}`); if (more.package) throw more.package; }, replaceFile: (f, t) => { did.push(`${f} -> ${t}`); if (more.replace) throw more.replace; }, startAfter: (p, args) => did.push(`start ${p} ${args}`), writable: () => more.writable ?? true, ...more.tools } });
+  return { a, g, did, saved: () => saved };
+}
+test('how the app was installed', () => {
+  const t = folder(), is = (platform, env = {}, packaged = true) => installedAs({ platform, env, packaged, resources: t }); assert.equal(is('win32'), ''); writeFileSync(join(t, 'app-update.yml'), 'x');
+  assert.equal(is('win32'), 'nsis'); assert.equal(is('darwin'), ''); assert.equal(is('linux'), ''); assert.equal(is('win32', {}, false), ''); for (const k of ['deb', 'rpm']) { writeFileSync(join(t, 'package-type'), k); assert.equal(is('linux'), k); } if (process.platform !== 'win32') assert.equal(is('linux', { APPIMAGE: '/a.AppImage' }), 'appimage'); rmSync(t, { recursive: true });
+});
+test('the package manager gets the file as one word, without a shell', () => {
+  const only = (...have) => (n) => (have.includes(n) ? `/usr/bin/${n}` : ''), f = "/home/a b/$(x)';.rpm"; assert.equal(packageCommand('rpm', f, only('dnf', 'yum')).at(-1), f); assert.equal(packageCommand('rpm', f, only('dnf', 'yum'))[0], '/usr/bin/dnf'); assert.equal(packageCommand('rpm', f, only('zypper', 'dnf'))[0], '/usr/bin/zypper'); assert.equal(packageCommand('deb', f, only('apt-get')).at(-1), f); assert.equal(packageCommand('deb', f, only('dnf')), null);
+});
+test('the password window: closed is not the same as failed', async () => {
+  const find = (n) => (['dnf', 'pkexec'].includes(n) ? `/usr/bin/${n}` : ''), go = (code, said = '') => installPackage('rpm', '/f.rpm', { find, go: async (c, a) => { assert.equal(c, '/usr/bin/pkexec'); assert.equal(a[1], '/usr/bin/dnf'); return { code, said }; } });
+  await go(0); await assert.rejects(go(126, 'Request dismissed'), (e) => e.cancelled === true); await assert.rejects(go(127, 'Error executing command as another user: Not authorized'), (e) => e.cancelled === true); await assert.rejects(go(127, 'No authentication agent found.'), (e) => !e.cancelled && /agent/.test(e.message)); await assert.rejects(go(1, 'nothing provides libx'), (e) => !e.cancelled && /libx/.test(e.message));
+  await assert.rejects(installPackage('rpm', '/f', { find: (n) => (n === 'dnf' ? '/d' : ''), go: async () => ({ code: 0 }) }), /pkexec/);
+});
+test('an AppImage is replaced in one step, keeps its name, and stays when that fails', posix, () => {
+  const t = folder(), now = join(t, 'SC 0.1.AppImage'), link = join(t, 'link'), next = join(t, 'dl'); writeFileSync(now, 'old'); chmodSync(now, 0o750); symlinkSync(now, link); writeFileSync(next, 'new'); replaceFile(next, link);
+  assert.equal(readFileSync(now, 'utf8'), 'new'); assert.equal(statSync(now).mode & 0o777, 0o750); assert.ok(fs.lstatSync(link).isSymbolicLink()); assert.throws(() => replaceFile(join(t, 'missing'), now)); assert.equal(readFileSync(now, 'utf8'), 'new'); assert.deepEqual(readdirSync(t).sort(), ['SC 0.1.AppImage', 'dl', 'link']); rmSync(t, { recursive: true });
+});
+test('the new program starts only after the old one is gone', posix, async () => {
+  const t = folder(), out = join(t, 'o'), { spawn } = await import('node:child_process'), old = spawn('sleep', ['1']); startAfter('/bin/sh', ['-c', 'echo "$1 [$APPIMAGE]" > "$0"', out, "a b'$x"], { pid: old.pid, env: { PATH: process.env.PATH, APPIMAGE: '/old' } });
+  await new Promise((r) => { setTimeout(r, 500); }); assert.ok(!existsSync(out)); for (let i = 0; i < 40 && !(existsSync(out) && readFileSync(out, 'utf8')); i++) await new Promise((r) => { setTimeout(r, 100); }); assert.equal(readFileSync(out, 'utf8'), "a b'$x []\n"); rmSync(t, { recursive: true });
+});
+test('a new desktop app: found, downloaded once, installed, started', async () => {
+  const { a, g, did, saved } = self('appimage'), seen = []; assert.deepEqual(await a.look(), { version: '0.2.0', bytes: 9e7, stage: 'new' }); await Promise.all([a.download(), a.download((p) => seen.push(p.down))]); assert.deepEqual(g.log, ['look', 'download']); assert.deepEqual(seen, [45e6]); assert.equal(a.found.stage, 'ready');
+  await a.look(); assert.equal(g.log.length, 2); await a.install(); assert.deepEqual(did, ['/dl/new -> /home/me/SC.AppImage', 'start /home/me/SC.AppImage --x']); assert.deepEqual(saved().updating, { version: '0.2.0', asked: true }); assert.ok(!g.autoDownload && !g.autoInstallOnAppQuit && !g.allowPrerelease); assert.match(await g.getOrCreateStagingUserId(), /^[0-]+$/);
+});
+test('a release with the same desktop app offers nothing', async () => { assert.equal(await self('deb', { vendor: 'app-old' }).a.look(), null); assert.equal(await self('deb', { newer: false }).a.look(), null); });
+test('who cannot update here gets the download page', async () => {
+  assert.equal((await self('').a.look()).stage, 'manual'); assert.equal((await self('nsis', { fail: 'look' }).a.look()).stage, 'manual'); assert.equal(await self('nsis', { fail: 'look' }, { latest: '0.1.0' }).a.look(), null); assert.equal((await self('rpm', { files: ['a.deb'] }).a.look()).stage, 'manual');
+  const d = self('nsis', { fail: 'download' }); await d.a.look(); await assert.rejects(d.a.download(), /checksum/); assert.equal(d.a.found.stage, 'manual');
+  const r = self('appimage', {}, { replace: new Error('EACCES') }); await r.a.look(); await r.a.download(); await assert.rejects(r.a.install()); assert.equal(r.a.found.stage, 'manual'); assert.equal(r.saved().updating, null); assert.equal(r.did.length, 1);
+});
+test('a closed password window keeps the download', async () => { const c = self('rpm', {}, { package: Object.assign(new Error('x'), { cancelled: true }) }); await c.a.look(); await c.a.download(); await assert.rejects(c.a.install()); assert.equal(c.a.found.stage, 'ready'); assert.deepEqual(c.did, ['rpm /dl/new']); });
+test('closing the program installs what is ready, and never asks for anything', async () => {
+  const quit = async (kind, more) => { const x = self(kind, {}, more); await x.a.look(); if (!more?.early) await x.a.download(); return [await x.a.atQuit(), ...x.did, ...x.g.log.slice(2)]; };
+  assert.deepEqual(await quit('appimage'), [true, '/dl/new -> /home/me/SC.AppImage']); assert.deepEqual(await quit('nsis'), [true, 'install silent=true again=false']); for (const [k, m] of [['deb'], ['rpm'], ['nsis', { writable: false }], ['appimage', { early: true }], ['appimage', { saved: { noUpdateChecks: true } }]]) assert.deepEqual(await quit(k, m), [false]);
+});
+test('after a start: an update that did not arrive is not tried again and again', async () => {
+  const was = { updating: { version: '0.2.0', asked: true } }, x = self('nsis', {}, { saved: was }); assert.deepEqual(x.a.before(), { version: '0.2.0', asked: true, ok: false }); assert.equal(x.a.before(), null); assert.equal((await x.a.look()).stage, 'manual'); assert.equal((await self('nsis', { version: '0.3.0' }, { saved: x.saved() }).a.look()).stage, 'new');
+  const y = self('nsis', {}, { saved: { updating: { version: '0.1.0', asked: true } } }); assert.equal(y.a.before().ok, true);
+});
+// the pages around it. a: { found, fail, ... }
+function withApp({ stage = 'new', docker = 'same', fail = {}, containers = { sceneclaw: old() } } = {}) {
+  const t = pretend({ containers, published: { cpu: 'yes' } }), links = []; let swaps = 0; t.flow.updates = offer(docker); t.flow.openLink = (u) => links.push(u);
+  const app = { version: '0.1.0', asksPassword: true, found: stage && { version: '0.2.0', bytes: 9e7, stage }, look: async () => app.found, download: async () => { if (fail.download) throw fail.download; app.found = { ...app.found, stage: 'ready' }; } }; t.flow.app = app;
+  t.flow.swapApp = async () => { t.d.log.push('swap'); swaps += 1; if (fail.swap) throw fail.swap; return !fail.stay; }; return { ...t, app, links, swaps: () => swaps };
+}
+test('“Check for updates” knows the desktop app too', async () => {
+  let t = withApp(); await t.flow.update(); assert.match(t.last().title, /desktop app 0\.2\.0/); assert.match(t.last().text, /at most 90 MB.*password/); await t.flow.act('app'); assert.deepEqual(t.d.log, ['swap']); assert.equal(t.opened.length, 0);
+  t = withApp({ stage: '' }); await t.flow.update(); assert.match(t.last().title, /newest/); t = withApp({ stage: 'manual' }); await t.flow.update(); assert.equal(t.last().buttons[0][0], 'site'); await t.flow.act('site'); assert.deepEqual(t.links, ['https://sceneclaw.org/#download']); assert.equal(t.opened.length, 1); assert.deepEqual(t.d.log, []);
+});
+test('one button updates both: SceneClaw first, then the app', async () => {
+  let t = withApp({ docker: 'new' }); await t.flow.update(); assert.match(t.last().text, /desktop app is updated too/); await t.flow.act('get'); assert.equal(t.d.log.at(-1), 'swap'); assert.equal(t.d.containers.sceneclaw.imageId, 'id-cpu'); assert.equal(t.opened.length, 0);
+  t = withApp({ docker: 'new', fail: { download: new Error('offline') } }); await t.flow.update(); await t.flow.act('get'); assert.equal(t.d.containers.sceneclaw.imageId, 'id-cpu'); assert.equal(t.swaps(), 0); assert.equal(t.links.length, 1); assert.match(t.last().title, /could not update itself/);
+  t = withApp({ docker: 'new' }); await t.flow.update(); await t.flow.act('start'); await t.flow.change(); await t.flow.install({ mode: 'cpu', port: 38981 }); assert.equal(t.swaps(), 0); // "Later", then something else
+});
+test('the app’s update fails: the download page. The password window was closed: ask again. Unsaved changes: stay', async () => {
+  let t = withApp({ fail: { swap: new Error('disk full') } }); await t.flow.act('app'); assert.deepEqual(t.links, ['https://sceneclaw.org/#download']); assert.equal(t.last().details, 'disk full'); t = withApp({ fail: { swap: Object.assign(new Error('x'), { cancelled: true }) } }); await t.flow.act('app'); assert.deepEqual(t.links, []); assert.equal(t.last().buttons[0][0], 'app');
+  t = withApp({ fail: { stay: true } }); await t.flow.act('app'); assert.equal(t.opened.length, 1); assert.deepEqual(t.links, []);
 });

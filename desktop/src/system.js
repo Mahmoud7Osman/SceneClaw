@@ -43,12 +43,16 @@ export const computer = (docker) => ({ cpus: os.cpus().length, memoryGb: Math.ro
 // ---- Windows: what Docker needs there ----
 export async function windowsFacts(env = process.env) {
   const sys = path.join(env.SystemRoot || 'C:\\Windows', 'System32'), build = Number(os.release().split('.')[2]) || 0;
+  const wslExe = path.join(env.ProgramW6432 || env.ProgramFiles || 'C:\\Program Files', 'WSL\\wsl.exe');
   const [cim, wsl] = await Promise.all([
-    call(path.join(sys, 'WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', '$c=Get-CimInstance Win32_ComputerSystem;$p=@(Get-CimInstance Win32_Processor)[0];"$($c.HypervisorPresent)|$($p.VirtualizationFirmwareEnabled)"'], { timeout: 15000 }),
-    fs.existsSync(path.join(sys, 'wsl.exe')) ? call(path.join(sys, 'wsl.exe'), ['--version'], { timeout: 15000, env: { WSL_UTF8: '1' } }) : null]);
-  const [hyper, firmware] = cim.out.trim().split('|'), version = /(\d+)\.(\d+)\.(\d+)/.exec((wsl?.out || '').replace(/\0/g, ''));
+    call(path.join(sys, 'WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', '$c=Get-CimInstance Win32_ComputerSystem;$p=@(Get-CimInstance Win32_Processor)[0];"$($c.HypervisorPresent)|$($p.VirtualizationFirmwareEnabled)|$($c.Manufacturer) $($c.Model)"'], { timeout: 15000 }),
+    // System32\wsl.exe is on every Windows. Without WSL it only says “press any key to install” and waits, so the real one is asked
+    fs.existsSync(wslExe) ? call(wslExe, ['--version'], { timeout: 15000, env: { WSL_UTF8: '1' } }) : null]);
+  const [hyper, firmware, model = ''] = cim.out.trim().split('|'), version = /(\d+)\.(\d+)\.(\d+)/.exec((wsl?.out || '').replace(/\0/g, ''));
   const places = [path.join(env.ProgramFiles || 'C:\\Program Files', 'Docker\\Docker'), path.join(env.LOCALAPPDATA || 'C:\\', 'Programs\\DockerDesktop')], home = places.find((p) => fs.existsSync(path.join(p, 'Docker Desktop.exe'))) || '';
-  return { build, virtualization: /true/i.test(hyper || '') || /true/i.test(firmware || '') ? true : /false/i.test(firmware || '') ? false : null, wsl: wsl?.ok && version ? version[0] : '', home };
+  // Windows in a virtual machine always sees a hypervisor: the one it runs in. That says nothing about running Linux inside it
+  const guest = !/true/i.test(firmware || '') && /qemu|kvm|vmware|virtualbox|innotek|xen|parallels|bochs|virtual machine|standard pc/i.test(model);
+  return { build, guest, virtualization: guest ? null : /true/i.test(hyper || '') || /true/i.test(firmware || '') ? true : /false/i.test(firmware || '') ? false : null, wsl: wsl?.ok && version ? version[0] : '', home };
 }
 const atLeast = (v, min) => { const a = v.split('.').map(Number), b = min.split('.').map(Number); for (let i = 0; i < 3; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; return true; };
 
@@ -61,11 +65,11 @@ export function dockerHelp({ platform, problem, facts = {}, user = '$USER' }) {
     if (problem === 'denied') return { title: 'Windows does not let you use Docker', text: 'Your Windows account is not in the group that may use Docker.', steps: [
       step('todo', 'Join the group', 'Open Terminal as administrator (right-click Start → Terminal (Admin)) and run this:', { command: `net localgroup docker-users "${facts.account || user}" /add` }),
       step('todo', 'Sign out of Windows and back in', 'Windows applies the change at the next sign-in. Then open SceneClaw again.')] };
-    const { build = 0, virtualization = null, wsl = '', home = '' } = facts, old = build > 0 && (build < 19045 || (build >= 22000 && build < 22631)), wslOk = !!wsl && atLeast(wsl, '2.1.5');
+    const { build = 0, guest = false, virtualization = null, wsl = '', home = '' } = facts, old = build > 0 && (build < 19045 || (build >= 22000 && build < 22631)), wslOk = !!wsl && atLeast(wsl, '2.1.5');
     return { title: home ? 'Docker Desktop is not running' : 'SceneClaw needs Docker Desktop', text: home ? 'Start it, and SceneClaw continues by itself.' : 'It is a one-time setup, with one restart. SceneClaw continues by itself as soon as Docker is ready.', steps: [
       step(!build ? 'unknown' : old ? 'todo' : 'ok', 'Windows is up to date', old ? 'Docker needs Windows 10 version 22H2, or Windows 11 version 23H2 or newer. Open Settings → Windows Update.' : 'Windows 10 22H2, or Windows 11 23H2 or newer.'),
-      step(virtualization === null ? 'unknown' : virtualization ? 'ok' : 'todo', 'Virtualization is on', virtualization === false ? 'It is off. It is a setting of your computer itself (BIOS / UEFI), named Intel VT-x, AMD-V or SVM Mode. Microsoft shows how to reach it.' : virtualization ? 'Your processor can run Linux next to Windows.' : 'To check: Task Manager → Performance → CPU should say “Virtualization: Enabled”.',
-        virtualization ? {} : { link: ['Show me how', 'https://support.microsoft.com/en-us/windows/enable-virtualization-on-windows-c5578302-6e43-4b4b-a449-8ced115f58e1'] }),
+      step(virtualization === null ? 'unknown' : virtualization ? 'ok' : 'todo', 'Virtualization is on', virtualization === false ? 'It is off. It is a setting of your computer itself (BIOS / UEFI), named Intel VT-x, AMD-V or SVM Mode. Microsoft shows how to reach it.' : virtualization ? 'Your processor can run Linux next to Windows.' : guest ? 'This Windows runs in a virtual machine. Docker works here only if that machine allows “nested virtualization”: it is a setting of the program it runs in.' : 'To check: Task Manager → Performance → CPU should say “Virtualization: Enabled”.',
+        virtualization || guest ? {} : { link: ['Show me how', 'https://support.microsoft.com/en-us/windows/enable-virtualization-on-windows-c5578302-6e43-4b4b-a449-8ced115f58e1'] }),
       step(wslOk ? 'ok' : 'todo', 'WSL 2 is installed', wslOk ? `Version ${wsl}.` : `WSL is the part of Windows that runs Linux. ${wsl ? `You have ${wsl}; Docker needs 2.1.5 or newer.` : 'Open Terminal as administrator (right-click Start → Terminal (Admin)), run this, then restart Windows:'}`,
         wslOk ? {} : { command: wsl ? 'wsl --update' : 'wsl --install --no-distribution' }),
       step(home ? 'ok' : 'todo', 'Docker Desktop is installed', home ? 'Found on this computer.' : 'In its installer, keep “Use WSL 2 instead of Hyper-V” on. Docker is free for personal use and small businesses; larger companies need a paid plan.', home ? {} : { link: ['Get Docker Desktop', 'https://docs.docker.com/desktop/setup/install/windows-install/'] }),
