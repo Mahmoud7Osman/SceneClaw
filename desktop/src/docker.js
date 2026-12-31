@@ -85,20 +85,21 @@ export function describe(c, imageEnv = []) {
   };
 }
 
-// The download's progress. sizes: { short layer id: bytes } from the image's manifest (may be empty). 85% is the download, the rest is unpacking
+// The download's progress. sizes: { short layer id: bytes } of what has to be downloaded (may be empty). Layers that are on this computer already do not count, also
+// when that only turns out on the way. 85% is the download, the rest is unpacking
 export function progressOf(sizes = {}) {
   const got = new Map(), size = (id) => sizes[id] || got.get(id)?.total || 0;
   return {
     line({ id, status = '', progressDetail: p = {} }) {
       if (!id || /^Pulling from/i.test(status) || !/^[0-9a-f]{12}$/.test(id)) return;
-      const l = got.get(id) || { down: 0, out: 0, total: 0 }; got.set(id, l);
+      const l = got.get(id) || { down: 0, out: 0, total: 0 }; got.set(id, l); if (/^Already exists/i.test(status) && !l.down) l.had = true;
       if (/^Downloading/i.test(status)) { if (p.total > 0) l.total = p.total; l.down = p.current || l.down; } else if (/^(Verifying|Download complete)/i.test(status)) l.down = 'all';
       else if (/^Extracting/i.test(status)) { l.down = 'all'; if (p.total > 0 && p.units !== 's') l.out = Math.min(.95, p.current / p.total); } else if (/^(Pull complete|Already exists)/i.test(status)) { l.down = 'all'; l.out = 1; }
     },
     now() {
       const ids = new Set([...Object.keys(sizes), ...got.keys()]); let total = 0, down = 0, out = 0;
-      for (const id of ids) { const s = size(id) || 1, l = got.get(id); total += s; if (l) { down += l.down === 'all' ? s : Math.min(s, l.down); out += l.out * s; } }
-      return { begun: got.size > 0, total: Object.keys(sizes).length ? total : 0, down, part: total ? .85 * down / total + .15 * out / total : 0, unpacking: total > 0 && down >= total * .999 };
+      for (const id of ids) { const s = size(id) || 1, l = got.get(id); if (l?.had) continue; total += s; if (l) { down += l.down === 'all' ? s : Math.min(s, l.down); out += l.out * s; } }
+      return { begun: got.size > 0, total: Object.keys(sizes).length ? total : 0, down, part: total ? .85 * down / total + .15 * out / total : got.size ? 1 : 0, unpacking: total > 0 && down >= total * .999 };
     },
   };
 }
@@ -135,7 +136,7 @@ export class Docker {
   }
   // an image on this computer: its fingerprints on the registry (none when it was built here), its layers, and the version it says it is
   async imageAbout(id) {
-    const i = json((await this.run(['image', 'inspect', id])).out)?.[0]; return i ? { digests: (i.RepoDigests || []).map((d) => d.split('@')[1]), layers: i.RootFS?.Layers || [], version: i.Config?.Labels?.['org.opencontainers.image.version'] || '' } : null;
+    const i = json((await this.run(['image', 'inspect', id])).out)?.[0]; return i ? { digests: (i.RepoDigests || []).map((d) => d.split('@')[1]), layers: i.RootFS?.Layers || [], version: i.Config?.Labels?.['org.opencontainers.image.version'] || '', arch: i.Architecture || '' } : null;
   }
   async imageId(image) { const r = await this.run(['image', 'inspect', '--format', '{{.Id}}', tagged(image)]); return r.ok ? r.out.trim() : ''; }
 

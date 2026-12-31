@@ -35,6 +35,8 @@ A few seconds after opening, and once a day, it asks the registry which image `l
 
 - **Something new:** an **● Update** entry appears in the menu bar with the version and the size of what is missing, and one message is shown. Nothing is downloaded before **Update** is pressed.
 - **While it downloads**, SceneClaw goes on. If something is still running after that, it asks before it restarts.
+- **The size and the progress** count only the layers that no image on this computer has.
+- **Restart later:** the downloaded image is used as it is, also after the app was closed. It is not checked or downloaded again.
 - **Not offered:** updates for an image of your own, or for another tag such as `edge`.
 - **Switch it off:** SceneClaw → Look for updates automatically.
 

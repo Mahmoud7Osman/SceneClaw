@@ -36,17 +36,25 @@ export class Updates {
     let m = await (await this.ask(at, `manifests/${digest}`, { accept: [...INDEX, ...ONE] })).json();
     if (m.manifests) { const list = m.manifests.filter((x) => x.platform?.os === 'linux'), one = list.find((x) => x.platform.architecture === arch) || list[0]; m = await (await this.ask(at, `manifests/${one.digest}`, { accept: ONE })).json(); }
     const c = await (await this.ask(at, `blobs/${m.config.digest}`)).json(), ids = c.rootfs?.diff_ids || [];
-    const found = { version: plainVersion(c.config?.Labels?.['org.opencontainers.image.version']), layers: m.layers.map((l, i) => ({ id: ids[i], size: l.size })) }; this.known.set(key, found); return found;
+    const found = { version: plainVersion(c.config?.Labels?.['org.opencontainers.image.version']), layers: m.layers.map((l, i) => ({ id: ids[i], size: l.size, short: String(l.digest || '').replace('sha256:', '').slice(0, 12) })) }; this.known.set(key, found); return found;
+  }
+
+  // What a download of this image really takes: only the layers that no image on this computer has. have: more images to look into (the one in use).
+  // { bytes, sizes: { short layer id: bytes } }, or null when it cannot be told
+  async missing({ docker, image, have = [], arch = 'amd64' }) {
+    const digest = await this.newest(image); if (!digest) return null; const [about, ...here] = await Promise.all([this.about(image, digest, arch), ...[...have, tagged(image)].filter(Boolean).map((i) => docker.imageAbout(i))]);
+    const mine = new Set(here.flatMap((i) => i?.layers || [])), list = about.layers.filter((l) => !mine.has(l.id)); return { bytes: list.reduce((n, l) => n + l.size, 0), sizes: Object.fromEntries(list.map((l) => [l.short, l.size])) };
   }
 
   // container: docker.inspect(). images: the ones to take, best first.
-  // -> { state: 'same' | 'new' | 'unknown', image, digest, version, have, bytes }. unknown: made from another image or tag, built here, or no answer
+  // -> { state: 'same' | 'new' | 'unknown', image, digest, version, have, bytes, downloaded }. downloaded: it is on this computer, only SceneClaw does not run on it yet. unknown: made from another image or tag, built here, or no answer
   async look({ docker, container, images, arch = 'amd64' }) {
     if (!images.map(tagged).includes(tagged(container.image))) return { state: 'unknown' }; const here = await docker.imageAbout(container.imageId); if (!here?.digests.length) return { state: 'unknown' };
     let image = '', digest = ''; for (const i of images) try { digest = await this.newest(i); if (digest) { image = i; break; } } catch (e) { if (![401, 404].includes(e.status)) throw e; /* not published: the next one */ }
     if (!digest) return { state: 'unknown' }; const have = plainVersion(here.version); if (here.digests.includes(digest)) return { state: 'same', image, digest, have };
     let about = null; try { about = await this.about(image, digest, arch); } catch (e) { this.log(`About the new image: ${e.message}`); }
-    return { state: 'new', image, digest, have, version: about?.version || '', bytes: about ? about.layers.filter((l) => !here.layers.includes(l.id)).reduce((n, l) => n + l.size, 0) : 0 };
+    const next = await docker.imageAbout(tagged(image)), downloaded = !!next?.digests.includes(digest), mine = new Set([...here.layers, ...(next?.layers || [])]);
+    return { state: 'new', image, digest, have, version: about?.version || '', bytes: about && !downloaded ? about.layers.filter((l) => !mine.has(l.id)).reduce((n, l) => n + l.size, 0) : 0, downloaded };
   }
   // the newest version of the desktop app, from the address GitHub's "latest release" leads to. Only for who cannot update itself (appupdate.js)
   async app() { const r = await this.fetch(`${RELEASES}/latest`, { method: 'HEAD', signal: AbortSignal.timeout(15000) }); return plainVersion(decodeURIComponent(/\/releases\/tag\/([^/?#]+)/.exec(r.url)?.[1] || '')); }

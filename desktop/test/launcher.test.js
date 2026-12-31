@@ -27,6 +27,11 @@ test('the download never goes backwards', () => {
   say('aaaaaaaaaaaa', 'Pulling fs layer'); say('aaaaaaaaaaaa', 'Downloading', 50, 100); say('bbbbbbbbbbbb', 'Downloading', 30, 300); say('aaaaaaaaaaaa', 'Download complete'); say('bbbbbbbbbbbb', 'Downloading', 300, 300); say('aaaaaaaaaaaa', 'Extracting', 50, 100); say('aaaaaaaaaaaa', 'Pull complete'); say('bbbbbbbbbbbb', 'Pull complete');
   assert.deepEqual(seen, [...seen].sort((x, y) => x - y)); assert.ok(Math.abs(seen.at(-1) - 1) < 1e-9);
 });
+test('layers that are here already do not count as a download', () => {
+  const b = progressOf({ aaaaaaaaaaaa: 2e9, bbbbbbbbbbbb: 4e6 }); b.line({ id: 'aaaaaaaaaaaa', status: 'Pulling fs layer' }); b.line({ id: 'bbbbbbbbbbbb', status: 'Pulling fs layer' }); b.line({ id: 'aaaaaaaaaaaa', status: 'Already exists' });
+  b.line({ id: 'bbbbbbbbbbbb', status: 'Downloading', progressDetail: { current: 1e6, total: 4e6 } }); assert.deepEqual([b.now().down, b.now().total], [1e6, 4e6]); b.line({ id: 'cccccccccccc', status: 'Already exists' }); assert.equal(b.now().total, 4e6);
+  b.line({ id: 'bbbbbbbbbbbb', status: 'Pull complete' }); assert.equal(b.now().part, 1); const none = progressOf({}); none.line({ id: 'aaaaaaaaaaaa', status: 'Already exists' }); assert.deepEqual([none.now().part, none.now().total], [1, 0]);
+});
 test('the graphics card', () => {
   const card = parseSmi('NVIDIA GeForce RTX 3060 Ti, 620.85.02, 8192\n'); assert.deepEqual(card, { name: 'NVIDIA GeForce RTX 3060 Ti', driver: '620.85.02', memoryGb: 8 }); assert.equal(parseSmi('NVIDIA-SMI has failed'), null); const is = (o) => judgeGpu(o).state;
   assert.equal(is({ platform: 'linux', card, docker: { nvidia: true } }), 'ready'); assert.equal(is({ platform: 'linux', card, docker: { nvidia: false } }), 'no-toolkit'); assert.equal(is({ platform: 'linux', card, docker: { nvidia: true, desktop: true } }), 'no-toolkit'); assert.equal(is({ platform: 'linux', present: true }), 'no-driver'); assert.equal(is({ platform: 'linux' }), 'none'); assert.equal(is({ platform: 'darwin', card }), 'none');
@@ -88,14 +93,22 @@ function registry({ tags = {}, version = '1.2.0' } = {}) {
     const u = new URL(url); calls.push(`${o.method || 'GET'} ${u.pathname}`); if (u.host === 'auth.test') return body({ token: 'pass' });
     if (o.headers?.Authorization !== 'Bearer pass') return new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer realm="https://auth.test/token",service="hub"' } });
     const m = /^\/v2\/(.+)\/(manifests|blobs)\/(.+)$/.exec(u.pathname); if (m[3] === 'latest') return tags[m[1]] ? new Response(null, { status: 200, headers: { 'docker-content-digest': tags[m[1]] } }) : new Response('', { status: 404 });
-    if (m[3] === 'cfg') return body({ rootfs: { diff_ids: ['a', 'b', 'c'] }, config: { Labels: { 'org.opencontainers.image.version': version } } }); if (m[3] === 'amd') return body({ config: { digest: 'cfg' }, layers: [{ size: 1000 }, { size: 20 }, { size: 3 }] });
+    if (m[3] === 'cfg') return body({ rootfs: { diff_ids: ['a', 'b', 'c'] }, config: { Labels: { 'org.opencontainers.image.version': version } } }); if (m[3] === 'amd') return body({ config: { digest: 'cfg' }, layers: ['a', 'b', 'c'].map((x, i) => ({ digest: `sha256:${x.repeat(64)}`, size: [1000, 20, 3][i] })) });
     return body({ manifests: [{ digest: 'proof', platform: { os: 'unknown', architecture: 'unknown' } }, { digest: 'arm', platform: { os: 'linux', architecture: 'arm64' } }, { digest: 'amd', platform: { os: 'linux', architecture: 'amd64' } }] });
   };
   return { calls, updates: new Updates({ fetch: get }) };
 }
 const mine = (more) => ({ imageAbout: async () => ({ digests: ['old'], layers: ['a', 'x'], version: '1.1.0', ...more }) }), box = { image: 'me/app:latest', imageId: 'i' };
 test('nothing new: one small question, nothing is read', async () => { const r = registry({ tags: { 'me/app': 'old' } }); assert.equal((await r.updates.look({ docker: mine(), container: box, images: ['me/app'] })).state, 'same'); assert.deepEqual(r.calls, ['HEAD /v2/me/app/manifests/latest', 'GET /token', 'HEAD /v2/me/app/manifests/latest']); });
-test('something new: its version, and the size of only the missing parts', async () => { const r = registry({ tags: { 'me/app': 'new' } }); assert.deepEqual(await r.updates.look({ docker: mine(), container: box, images: ['me/app'] }), { state: 'new', image: 'me/app', digest: 'new', have: '1.1.0', version: '1.2.0', bytes: 23 }); });
+test('something new: its version, and the size of only the missing parts', async () => { const r = registry({ tags: { 'me/app': 'new' } }); assert.deepEqual(await r.updates.look({ docker: mine(), container: box, images: ['me/app'] }), { state: 'new', image: 'me/app', digest: 'new', have: '1.1.0', version: '1.2.0', bytes: 23, downloaded: false }); });
+test('already downloaded: nothing more to download', async () => {
+  const r = registry({ tags: { 'me/app': 'new' } }), docker = { imageAbout: async (i) => (i === 'i' ? { digests: ['old'], layers: ['a', 'x'], version: '1.1.0' } : { digests: ['new'], layers: ['a', 'b', 'c'], version: '1.2.0' }) };
+  const u = await r.updates.look({ docker, container: box, images: ['me/app'] }); assert.deepEqual([u.state, u.bytes, u.downloaded], ['new', 0, true]);
+});
+test('a download counts only the layers that no image here has', async () => {
+  const ask = (docker) => registry({ tags: { 'me/app': 'new' } }).updates.missing({ docker, image: 'me/app', have: ['i'] }); assert.deepEqual(await ask(mine()), { bytes: 23, sizes: { bbbbbbbbbbbb: 20, cccccccccccc: 3 } });
+  assert.equal((await ask({ imageAbout: async () => null })).bytes, 1023); assert.deepEqual(await ask(mine({ layers: ['a', 'b', 'c'] })), { bytes: 0, sizes: {} });
+});
 test('the graphics card image counts once it is published', async () => { const go = (tags) => registry({ tags }).updates.look({ docker: mine(), container: box, images: ['me/gpu', 'me/app'] }); assert.equal((await go({ 'me/app': 'old' })).state, 'same'); assert.equal((await go({ 'me/app': 'old', 'me/gpu': 'g' })).image, 'me/gpu'); });
 test('an image of your own, or another tag, is never offered an update', async () => {
   const r = registry({ tags: { 'me/app': 'new' } }), look = (container, docker = mine()) => r.updates.look({ docker, container, images: ['me/app'] }).then((x) => x.state);
@@ -109,6 +122,17 @@ test('an update is shown first, and downloaded only when asked for', async () =>
 test('an update waits while SceneClaw is working', async () => {
   const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' } }); t.flow.updates = offer('new'); t.flow.working = async () => 2; await t.flow.update(); await t.flow.act('get'); assert.match(t.last().text, /working on 2 things/); assert.deepEqual(t.d.log, ['pull cpu']);
   await t.flow.act('start'); assert.equal(t.opened.length, 1); assert.equal(t.d.containers.sceneclaw.imageId, 'id-old'); await t.flow.act('replace'); assert.equal(t.d.containers.sceneclaw.imageId, 'id-cpu');
+});
+test('"Restart" after a download uses what was downloaded: it does not check or download again', async () => {
+  const go = async (updates, press) => { const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' } }); t.flow.updates = updates; t.flow.working = async () => (press ? 1 : 0); await t.flow.update(); if (press) await t.flow.act(press); const n = t.pages.length; await t.flow.act('replace'); assert.deepEqual(t.d.log.filter((l) => l.startsWith('pull')), ['pull cpu']); assert.equal(t.d.containers.sceneclaw.imageId, 'id-cpu'); assert.ok(!t.pages.slice(n).some((p) => p.view === 'download' || /Checking/.test(p.text))); assert.equal(t.opened.length, 1); };
+  await go(null); await go(offer('new'), 'get');
+});
+test('downloaded yesterday: today it only restarts', async () => {
+  const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' }, images: { cpu: 'id-cpu' } }); t.d.imageAbout = async () => ({ digests: ['n'], layers: [], arch: 'amd64' }); t.flow.updates = offer('new', { downloaded: true, bytes: 0 }); await t.flow.update(); assert.match(t.last().text, /already downloaded/); await t.flow.act('get'); assert.ok(!t.d.log.some((l) => l.startsWith('pull'))); assert.equal(t.d.containers.sceneclaw.imageId, 'id-cpu');
+});
+test('an update says so, a first install does not', async () => {
+  let t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' } }); t.flow.updates = { ...offer('new'), missing: async ({ have }) => { assert.deepEqual(have, ['id-old']); return { bytes: 4e6, sizes: { aaaaaaaaaaaa: 4e6 } }; } }; await t.flow.update(); await t.flow.act('get'); let p = t.pages.find((x) => x.view === 'download'); assert.deepEqual([p.update, p.total], [true, 4e6]);
+  t = pretend({ published: { cpu: 'yes' } }); await t.flow.start(); await t.flow.install({ mode: 'cpu', port: 38981 }); p = t.pages.find((x) => x.view === 'download'); assert.deepEqual([p.update, p.total], [false, 5]); assert.ok(!t.pages.some((x) => /Docker Hub/.test(x.text)));
 });
 test('an update that does not start brings the old version back', async () => { const t = pretend({ containers: { sceneclaw: old() }, published: { cpu: 'yes' }, fail: { ready: true } }); t.flow.updates = offer('new'); await t.flow.update(); await t.flow.act('get'); assert.equal(t.d.containers.sceneclaw.imageId, 'id-old'); assert.match(t.last().title, /old setup is back/); });
 test('the newest version downloads nothing; without an answer it is quiet', async () => {
